@@ -223,7 +223,6 @@ export function SalesTab(): JSX.Element {
                 onClick: () => ostatniaWystawiona && setModal({ mode: 'create', szablon: szablonKopii(ostatniaWystawiona) }),
               },
               { label: 'Eksport CSV (widoczne)', icon: 'download', disabled: filtered.length === 0, onClick: () => download(`faktury-${dzis}.csv`, sprzedazCsv(filtered), 'text/csv;charset=utf-8') },
-              { label: 'Faktury cykliczne', icon: 'calendar', onClick: () => navigate('narzedzia') },
             ]}
           />
           <button className="btn" onClick={() => setModal({ mode: 'create' })}>

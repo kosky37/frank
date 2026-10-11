@@ -10,10 +10,8 @@ import {
   budujDowodBL,
   danePrzelewu,
   dniPoTerminie,
-  kosztPracodawcy,
   kosztyCsv,
   marzaProcent,
-  nalezneCykle,
   prognozaRoku,
   sprzedazCsv,
   terminyCsv,
@@ -182,7 +180,7 @@ describe('fakturaHtml: logo + dark-mode', () => {
   });
 });
 
-describe('Batch G: dowody BL, ZAW-NR, przelew, etat, cykle', () => {
+describe('Batch G: dowody BL, ZAW-NR, przelew', () => {
   it('budujDowodBL: ID + timestamp + NIP cyframi', () => {
     const d = budujDowodBL('525-000-00-00', '1/01/2026', 24600, 'PL 00', 'biala-lista');
     expect(d.id.startsWith('BL-')).toBe(true);
@@ -197,17 +195,6 @@ describe('Batch G: dowody BL, ZAW-NR, przelew, etat, cykle', () => {
     const t = danePrzelewu('PL 00', 24600, 'FV 1/2026', 'Acme');
     expect(t).toContain('Rachunek: PL 00');
     expect(t).toContain('24600.00 PLN');
-  });
-  it('kosztPracodawcy: ~20,48% brutto', () => {
-    const k = kosztPracodawcy(10000);
-    expect(k.zusPracodawcy).toBe(2048);
-    expect(k.kosztCalkowity).toBe(12048);
-  });
-  it('nalezneCykle: od następnego po ostatnim do bieżącego', () => {
-    const cykle = [{ id: 'c1', szablonNumer: '1/01/2026', dzienMiesiaca: 5, aktywna: true, ostatniWygenerowany: '2026-01' }];
-    const due = nalezneCykle(cykle, '2026-03');
-    expect(due.map((d) => d.miesiac)).toEqual(['2026-02', '2026-03']);
-    expect(nalezneCykle([{ ...cykle[0], aktywna: false }], '2026-03')).toEqual([]);
   });
 });
 

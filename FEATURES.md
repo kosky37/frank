@@ -122,8 +122,8 @@ Szczegóły liczb w rozdziale 3 — to jest **kontrakt** dla silnika (`src-share
 - [x] e-Doręczenia skrzynka (obowiązek CEIDG od 1.10.2026) — adres + status + link w Integracjach
 
 ### Inbox (pomysły dopisywane w trakcie)
-- [x] Symulator „etat vs B2B” (ZUS pracodawcy vs JDG) — magnes na nowych B2B (zakładka Symulatory)
-- [x] Cykliczna faktura (generator zaległych z szablonu; mail do klienta wymaga skrzynki — stub)
+- [ ] ~~Symulator „etat vs B2B” (ZUS pracodawcy vs JDG) — usunięty 2026-10-11 na życzenie (strona „Symulatory” skasowana, mała wartość)~~
+- [ ] ~~Cykliczna faktura (generator zaległych z szablonu) — usunięta 2026-10-11 razem ze stroną „Symulatory”~~
 - [x] Płatności: kopiuj dane przelewu + status ręczny (stub PSD2 — status z banku wymaga API banku)
 - [x] KSeF: masowa wysyłka miesiąca jednym klikiem
 - [x] Dark-mode PDF (przełącznik w podglądzie faktury), logo firmy na fakturze (URL w Ustawieniach → nagłówek wydruku)

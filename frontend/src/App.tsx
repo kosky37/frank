@@ -13,8 +13,6 @@ import { ContractorsTab } from './components/Contractors.js';
 import { TaxesTab } from './components/Taxes.js';
 import { SettingsTab } from './components/Settings.js';
 import { IntegracjeTab } from './components/Integracje.js';
-import { EtatVsB2b } from './components/EtatVsB2b.js';
-import { Cykliczne } from './components/Cykliczne.js';
 import { TerminyPage } from './components/Terminy.js';
 import { Icon, Toaster, type IconName } from './components/ui.js';
 import './styles.css';
@@ -27,7 +25,6 @@ const NAV: { id: Page; label: string; section: string; icon: IconName }[] = [
   { id: 'podatki', label: 'Podatki', section: 'Rozliczenia', icon: 'calculator' },
   { id: 'terminy', label: 'Terminy i płatności', section: 'Rozliczenia', icon: 'calendar' },
   { id: 'integracje', label: 'e-Urząd (KSeF, JPK, ZUS)', section: 'Rozliczenia', icon: 'send' },
-  { id: 'narzedzia', label: 'Symulatory', section: 'Narzędzia', icon: 'sliders' },
   { id: 'ustawienia', label: 'Ustawienia', section: 'Narzędzia', icon: 'settings' },
 ];
 
@@ -150,20 +147,6 @@ export default function App(): JSX.Element {
         {route.page === 'terminy' && <TerminyPage />}
         {route.page === 'integracje' && <IntegracjeTab />}
         {route.page === 'ustawienia' && <SettingsTab />}
-        {route.page === 'narzedzia' && (
-          <>
-            <div className="page-head">
-              <div>
-                <h2>Symulatory</h2>
-                <p>Porównanie etatu z B2B i faktury cykliczne.</p>
-              </div>
-            </div>
-            <div className="sections">
-              <EtatVsB2b />
-              <Cykliczne />
-            </div>
-          </>
-        )}
       </main>
       <Toaster />
     </div>
