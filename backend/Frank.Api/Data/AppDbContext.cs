@@ -66,6 +66,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         ("FirmaRachunek", "TEXT", "NULL"),
         ("FirmaBank", "TEXT", "NULL"),
         ("TerminPlatnosciDni", "INTEGER", "14"),
+        ("AutoryzacjaNipLubPesel", "TEXT", "NULL"),
+        ("AutoryzacjaPrzychod", "TEXT", "NULL"),
+        ("AutoryzacjaPrzychodRok", "INTEGER", "NULL"),
     ];
 
     private static readonly (string Table, string Name, string Type, string Default)[] ExtraColumns =

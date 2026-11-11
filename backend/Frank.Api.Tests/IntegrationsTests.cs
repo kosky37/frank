@@ -358,6 +358,14 @@ public sealed class IntegrationsTests
             "5260000000", "Jan", "Kowalski", "1990-01-01", 123456.78m));
         Assert.Contains("<NIP>5260000000</NIP>", xml);
         Assert.Contains("<Kwota>123456.78</Kwota>", xml);
+        Assert.Contains("<ImiePierwsze>JAN</ImiePierwsze>", xml);
+        Assert.Contains("<Nazwisko>KOWALSKI</Nazwisko>", xml);
+        var xml2 = JpkGateway.ZbudujAuthData(new JpkGateway.DaneAutoryzujace(
+            "90010112345", " łukasz  Maria ", "żółć-Ślęzak", "1990-01-01", 234567m));
+        Assert.Contains("<PESEL>90010112345</PESEL>", xml2);
+        Assert.Contains("<ImiePierwsze>ŁUKASZ</ImiePierwsze>", xml2);
+        Assert.Contains("<Nazwisko>ŻÓŁĆ-ŚLĘZAK</Nazwisko>", xml2);
+        Assert.Contains("<Kwota>234567.00</Kwota>", xml2);
         Assert.Throws<ArgumentException>(() => JpkGateway.ZbudujAuthData(
             new JpkGateway.DaneAutoryzujace("123", "Jan", "Kowalski", "1990-01-01", 0)));
     }

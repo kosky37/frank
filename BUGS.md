@@ -2,6 +2,30 @@ UNRESOLVED:
 
 RESOLVED:
 
+JPK_V7 na środowisko testowe → status 419 „błąd w danych autoryzujących” mimo poprawnych danych (2026-11-11):
+
+- Struktura i szyfrowanie AuthData były poprawne (417/418 nie wystąpiły — MF odszyfrował i zwalidował
+  `DaneAutoryzujace` wg SIG-2008_v2-0.xsd, a 419 to dopiero wynik porównania wartości z rejestrem).
+  Te same dane przechodzą w iFirma na produkcji.
+- Różnica względem iFirma: imię i nazwisko szły w zapisie z formularza („Jan”), iFirma wysyła WIELKIMI
+  literami. Fix w `JpkGateway.ZbudujAuthData`: `ImiePierwsze` = tylko pierwsze imię, imię i nazwisko
+  wielkimi literami (kultura pl-PL, z polskimi znakami), zbędne spacje usunięte. Test `AuthData_MaWymaganePola`.
+- Druga różnica to środowisko: MF nie publikuje, z czym bramka testowa porównuje dane autoryzujące
+  i zaleca na teście dane fikcyjne — rzeczywiste dane mogą tam dawać 419, mimo że zadziałają na produkcji.
+  Po zmianie wielkości liter test nadal zwraca 419, więc to ograniczenie bramki testowej, nie danych.
+
+JPK_V7: NIP/PESEL i przychód do danych autoryzujących znikały po odświeżeniu strony (2026-11-11):
+
+- Pola były tylko lokalnym stanem komponentu `JpkWysylka`, a backend celowo ich nie zapisywał.
+  Teraz zapisują się w Ustawieniach (`AutoryzacjaNipLubPesel`, `AutoryzacjaPrzychod`,
+  `AutoryzacjaPrzychodRok`; kolumny dodawane automatycznie przy starcie) przez `updateSettings`
+  (localStorage + `PUT /api/settings`) i wracają po odświeżeniu.
+- Przychód jest zapamiętany razem z rokiem, którego dotyczy, i podpowiadany tylko gdy rok się zgadza,
+  więc 1 stycznia pole samo się czyści (nowy rok składania = nowy rok przychodu).
+- Przy okazji: etykieta „Przychód za RRRR” liczyła rok od okresu JPK (Q4 2026 → 2024), a liczy się
+  rok złożenia minus 2 — JPK za Q4 2026 złożony w styczniu 2027 wymaga przychodu za 2025.
+  Teraz `new Date().getFullYear() - 2`.
+
 KSeF „Sprawdź połączenie” → HTTP 502 na każdym środowisku (2026-10-09):
 
 - **Ścieżki gubiły `/v2`** — `Send()` wysyłał `/auth/challenge` z wiodącym `/`, więc `HttpClient`

@@ -10,7 +10,6 @@ namespace Frank.Api.Services;
 // (dane autoryzujące: NIP/PESEL + imię + nazwisko + data urodzenia + przychód
 // sprzed 2 lat) → PUT blobów → FinishUpload → Status/UPO.
 // Bez podpisu kwalifikowanego i bez profilu zaufanego po stronie API.
-// Dane autoryzujące są używane wyłącznie w locie (nie są zapisywane).
 public sealed class JpkGateway
 {
     private readonly IHttpClientFactory _http;
@@ -169,8 +168,8 @@ public sealed class JpkGateway
         return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
             "<DaneAutoryzujace xmlns=\"http://e-deklaracje.mf.gov.pl/Repozytorium/Definicje/Podpis/\">" +
             idXml +
-            $"<ImiePierwsze>{E(a.Imie.Trim())}</ImiePierwsze>" +
-            $"<Nazwisko>{E(a.Nazwisko.Trim())}</Nazwisko>" +
+            $"<ImiePierwsze>{E(Wielkie(a.Imie.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries)[0]))}</ImiePierwsze>" +
+            $"<Nazwisko>{E(Wielkie(string.Join(' ', a.Nazwisko.Split(' ', StringSplitOptions.RemoveEmptyEntries))))}</Nazwisko>" +
             $"<DataUrodzenia>{a.DataUrodzenia}</DataUrodzenia>" +
             $"<Kwota>{kwota}</Kwota></DaneAutoryzujace>";
     }
@@ -220,6 +219,8 @@ public sealed class JpkGateway
     }
 
     private static string Skrot(string s) => s.Length <= 300 ? s : s[..300] + "…";
+
+    private static string Wielkie(string s) => s.ToUpper(new System.Globalization.CultureInfo("pl-PL"));
 
     private static string E(string? s) => System.Security.SecurityElement.Escape(s ?? "") ?? "";
 

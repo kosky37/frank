@@ -191,8 +191,6 @@ function JpkWysylka({ miesiac, kwartal }: { miesiac: string; kwartal: string }):
   const [busy, setBusy] = useState(false);
   const [info, setInfo] = useState<{ ok: boolean; tekst: string } | null>(null);
   const [refNum, setRefNum] = useState('');
-  // Dane autoryzujące — podpowiadane z Ustawień (Dane właściciela), edytowalne
-  // per wysyłka; przychód sprzed 2 lat i tak podajesz za każdym razem (nie zapisywany).
   const [imie, setImie] = useState(settings.wlascicielImie ?? '');
   const [nazwisko, setNazwisko] = useState(settings.wlascicielNazwisko ?? '');
   const [dataUrodzenia, setDataUrodzenia] = useState(settings.wlascicielDataUrodzenia ?? '');
@@ -204,10 +202,18 @@ function JpkWysylka({ miesiac, kwartal }: { miesiac: string; kwartal: string }):
   }, [settings.wlascicielImie, settings.wlascicielNazwisko, settings.wlascicielDataUrodzenia]);
   const [telefon, setTelefon] = useState('');
   const [kodUrzedu, setKodUrzedu] = useState('');
-  const [nipLubPesel, setNipLubPesel] = useState('');
-  const [kwota, setKwota] = useState('');
+  const rokMinus2 = new Date().getFullYear() - 2;
+  const zapisanaKwota = settings.autoryzacjaPrzychodRok === rokMinus2 && settings.autoryzacjaPrzychod != null
+    ? String(settings.autoryzacjaPrzychod)
+    : '';
+  const [nipLubPesel, setNipLubPesel] = useState(settings.autoryzacjaNipLubPesel ?? '');
+  const [kwota, setKwota] = useState(zapisanaKwota);
+  useEffect(() => {
+    if (!nipLubPesel && settings.autoryzacjaNipLubPesel) setNipLubPesel(settings.autoryzacjaNipLubPesel);
+    if (!kwota && zapisanaKwota) setKwota(zapisanaKwota);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.autoryzacjaNipLubPesel, zapisanaKwota]);
   const [cel, setCel] = useState(1);
-  const rokMinus2 = Number(miesiac.slice(0, 4)) - 2;
 
   const okresLabel = kwartalny ? kwartal.replace('-', ' ') : monthLabel(miesiac);
   const autoryzacjaOk = imie.trim() && nazwisko.trim() && /^\d{4}-\d{2}-\d{2}$/.test(dataUrodzenia);
@@ -340,8 +346,14 @@ function JpkWysylka({ miesiac, kwartal }: { miesiac: string; kwartal: string }):
             <Field label="Imię"><input value={imie} onChange={(e) => setImie(e.target.value)} autoComplete="off" /></Field>
             <Field label="Nazwisko"><input value={nazwisko} onChange={(e) => setNazwisko(e.target.value)} autoComplete="off" /></Field>
             <Field label="Data urodzenia"><input type="date" value={dataUrodzenia} onChange={(e) => setDataUrodzenia(e.target.value)} /></Field>
-            <Field label="NIP albo PESEL"><input value={nipLubPesel} onChange={(e) => setNipLubPesel(e.target.value)} placeholder={settings.firmaNip ?? 'NIP/PESEL'} inputMode="numeric" /></Field>
-            <Field label={`Przychód za ${rokMinus2}`}><input type="number" min={0} step="any" value={kwota} onChange={(e) => setKwota(e.target.value)} placeholder="z PIT za ten rok" /></Field>
+            <Field label="NIP albo PESEL"><input value={nipLubPesel} onChange={(e) => { setNipLubPesel(e.target.value); updateSettings({ autoryzacjaNipLubPesel: e.target.value.replace(/\D/g, '') || null }); }} placeholder={settings.firmaNip ?? 'NIP/PESEL'} inputMode="numeric" /></Field>
+            <Field label={`Przychód za ${rokMinus2}`}><input type="number" min={0} step="any" value={kwota} onChange={(e) => {
+              setKwota(e.target.value);
+              const n = Number(e.target.value);
+              updateSettings(e.target.value !== '' && Number.isFinite(n)
+                ? { autoryzacjaPrzychod: n, autoryzacjaPrzychodRok: rokMinus2 }
+                : { autoryzacjaPrzychod: null, autoryzacjaPrzychodRok: null });
+            }} placeholder="z PIT za ten rok" /></Field>
             <Field label="Cel złożenia">
               <select value={cel} onChange={(e) => setCel(Number(e.target.value))}>
                 <option value={1}>Złożenie</option>

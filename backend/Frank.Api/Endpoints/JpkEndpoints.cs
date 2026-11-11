@@ -9,7 +9,7 @@ namespace Frank.Api.Endpoints;
 // Prawdziwa wysyłka JPK_V7M(3)/V7K(3) do bramki e-Dokumenty MF.
 // Uwierzytelnienie danymi autoryzującymi (NIP/PESEL + imię + nazwisko +
 // data urodzenia + przychód sprzed 2 lat) — bez podpisu kwalifikowanego.
-// Tylko osoby fizyczne (JDG). Dane autoryzujące nie są nigdzie zapisywane.
+// Tylko osoby fizyczne (JDG).
 public static class JpkEndpoints
 {
     public sealed record WyslijReq(

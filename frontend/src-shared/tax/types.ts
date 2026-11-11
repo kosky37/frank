@@ -126,6 +126,9 @@ export interface TaxpayerSettings {
   wlascicielNazwisko?: string;
   /** Data urodzenia właściciela RRRR-MM-DD (wymagana w JPK dla osoby fizycznej). */
   wlascicielDataUrodzenia?: string;
+  autoryzacjaNipLubPesel?: string | null;
+  autoryzacjaPrzychod?: number | null;
+  autoryzacjaPrzychodRok?: number | null;
   /** domyślny rachunek do faktur (gdy faktura nie ma własnego) */
   firmaRachunek?: string;
   firmaBank?: string;

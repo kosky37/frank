@@ -120,6 +120,9 @@ public static class ApiEndpoints
                 s.WlascicielImie = input.WlascicielImie;
                 s.WlascicielNazwisko = input.WlascicielNazwisko;
                 s.WlascicielDataUrodzenia = input.WlascicielDataUrodzenia;
+                s.AutoryzacjaNipLubPesel = input.AutoryzacjaNipLubPesel;
+                s.AutoryzacjaPrzychod = input.AutoryzacjaPrzychod;
+                s.AutoryzacjaPrzychodRok = input.AutoryzacjaPrzychodRok;
                 s.WakacjeSkladkoweMiesiac = input.WakacjeSkladkoweMiesiac;
                 s.FirmaRachunek = input.FirmaRachunek;
                 s.FirmaBank = input.FirmaBank;

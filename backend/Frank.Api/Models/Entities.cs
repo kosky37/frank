@@ -112,6 +112,9 @@ public sealed class TaxpayerSettings
     public string? WlascicielNazwisko { get; set; }
     /// Data urodzenia właściciela RRRR-MM-DD (wymagana w JPK dla osoby fizycznej).
     public string? WlascicielDataUrodzenia { get; set; }
+    public string? AutoryzacjaNipLubPesel { get; set; }
+    public decimal? AutoryzacjaPrzychod { get; set; }
+    public int? AutoryzacjaPrzychodRok { get; set; }
     /// Wakacje składkowe: miesiąc yyyy-mm bez społecznych + FP (zdrowotna zostaje)
     public string? WakacjeSkladkoweMiesiac { get; set; }
     /// Rachunek firmowy drukowany na fakturach (domyślny rachunek do zapłaty)
