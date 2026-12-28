@@ -105,7 +105,7 @@ export interface TaxpayerSettings {
    * Legacy: 'ulgowy' = start, 'maly' = maly_plus (mapowane w api.ts).
    */
   zusSchemat: 'start' | 'preferencyjny' | 'maly_plus' | 'duzy' | 'ulgowy' | 'maly';
-  /** kod tytułu ubezpieczenia do DRA: 05 40 (start) / 05 90 (mały) / 01 10 (duży) */
+  /** kod tytułu ubezpieczenia do DRA: 05 40 (start) / 05 70 (preferencyjny) / 05 90 (mały) / 05 10 (duży) */
   zusKodTytulu?: string;
   /** data rozpoczęcia działalności (do liczenia ulg i pro-rata limitów) */
   dataRozpoczeciaDzialalnosci?: string;
@@ -129,6 +129,8 @@ export interface TaxpayerSettings {
   autoryzacjaNipLubPesel?: string | null;
   autoryzacjaPrzychod?: number | null;
   autoryzacjaPrzychodRok?: number | null;
+  zdrowotnaDoplataRoczna?: number | null;
+  zdrowotnaDoplataRok?: number | null;
   /** domyślny rachunek do faktur (gdy faktura nie ma własnego) */
   firmaRachunek?: string;
   firmaBank?: string;
@@ -137,10 +139,9 @@ export interface TaxpayerSettings {
   /** kody PKD firmy, np. ["62.01.Z"] */
   pkd?: string[];
   // --- Integracje (sekrety użytkownika; nigdy do repo) ---
-  /** token KSeF 2.0 (do 31.12.2026; potem certyfikat) */
-  ksefToken?: string;
-  /** środowisko KSeF: test (api-test) | demo (api-demo, przedprod) | prod */
-  ksefSrodowisko?: 'test' | 'demo' | 'prod';
+  /** token KSeF 2.0 */
+  ksefToken?: string | null;
+  ksefTokenZapisano?: string | null;
   /** kod urzędu skarbowego do nagłówka JPK (4 cyfry) */
   kodUrzedu?: string;
   /** klucz API GUS BIR (REGON), NBP bez klucza */

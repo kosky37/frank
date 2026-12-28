@@ -3,7 +3,8 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxi
 import { rozliczenieRoku } from '../../src-shared/tax/rok.js';
 import { round2, salesVat } from '../../src-shared/tax/vat.js';
 import { ryczaltZdrowotna } from '../../src-shared/tax/zus.js';
-import { RATES_2026 } from '../../src-shared/tax/rates2026.js';
+import { stawkiNaRok } from '../../src-shared/tax/rates2026.js';
+import { StawkiNieogloszone } from './StawkiNieogloszone.js';
 import { dostepneLata, ustawRok, useRok, useStore } from '../lib/store.js';
 import { useTheme } from '../lib/theme.js';
 import { useRozliczenie } from '../lib/rozliczenie.js';
@@ -11,6 +12,7 @@ import { navigate } from '../lib/router.js';
 import { fmtMoney, formatDataPL, monthLabel, todayISO } from '../lib/format.js';
 import { dniPoTerminie, marzaProcent, vatLimitProRata } from '../lib/quickwins.js';
 import { Badge, chartPalette, Empty, Icon, Progress, type IconName } from './ui.js';
+import { terminTekst, usePilneDeklaracje } from '../lib/deklaracje.js';
 import { NajblizszePlatnosci } from './Terminy.js';
 import { PodzialSrodkow } from './PodzialSrodkow.js';
 
@@ -34,6 +36,7 @@ export function DashboardTab(): JSX.Element {
   const lata = dostepneLata(store);
   if (!lata.includes(rok)) lata.unshift(rok);
   const dzis = todayISO();
+  const pilne = usePilneDeklaracje();
   const r = useRozliczenie(rok);
   const pitBezKosztow = useMemo(
     () => rozliczenieRoku(rok, sales, [], settings, dzis).pitZaliczki,
@@ -69,6 +72,7 @@ export function DashboardTab(): JSX.Element {
     daniny: round2(m.pit + m.zus.razem),
   }));
 
+  const stawki = stawkiNaRok(rok);
   const vatLimit = vatLimitProRata(r.przychod, settings.dataRozpoczeciaDzialalnosci, rok);
   const dochodYtd = round2(r.przychod - r.koszty - r.zusSpoleczne);
   const przychodPoSpol = Math.max(0, round2(r.przychod - r.zusSpoleczne));
@@ -111,6 +115,17 @@ export function DashboardTab(): JSX.Element {
             <b>Dokończ konfigurację:</b> {braki.map((b) => b.tekst).join(' • ')}
           </div>
           <a className="btn small secondary" href={`#/ustawienia/${braki[0].gdzie}`}>Uzupełnij</a>
+        </div>
+      )}
+
+      {pilne.length > 0 && (
+        <div className="warn" style={{ marginBottom: 16, display: 'flex', gap: 10, alignItems: 'center' }}>
+          <Icon name="clock" size={17} />
+          <div style={{ flex: 1 }}>
+            <b>Deklaracje do wysłania:</b>{' '}
+            {pilne.map((d) => `${d.formularz} za ${monthLabel(d.okres)} — ${terminTekst(d.termin, dzis)}`).join(' • ')}
+          </div>
+          <a className="btn small secondary" href="#/deklaracje">Zobacz</a>
         </div>
       )}
 
@@ -238,6 +253,7 @@ export function DashboardTab(): JSX.Element {
         <div className="card">
           <h3>Limity i prognoza</h3>
           <div className="stack">
+            <StawkiNieogloszone rok={rok} settings={settings} />
             {nMies > 0 && nMies < 12 && (
               <div>
                 <div className="sidebar-row"><span className="muted">Prognoza przychodu {rok}</span><b>{fmtMoney(prognozaPrzychod)}</b></div>
@@ -255,15 +271,15 @@ export function DashboardTab(): JSX.Element {
             )}
             {settings.formaOpodatkowania === 'skala' && (
               <div>
-                <div className="sidebar-row"><span className="muted">Próg 32% (dochód)</span><span>{fmtMoney(Math.max(0, dochodYtd))} / {fmtMoney(RATES_2026.skalaProg)}</span></div>
-                <div style={{ marginTop: 6 }}><Progress value={dochodYtd / RATES_2026.skalaProg} tone={dochodYtd > RATES_2026.skalaProg ? 'red' : dochodYtd > RATES_2026.skalaProg * 0.8 ? 'amber' : undefined} /></div>
-                {dochodYtd > RATES_2026.skalaProg && <div className="field-hint">Nadwyżka ponad próg opodatkowana 32% — porównaj formy w zakładce Podatki.</div>}
+                <div className="sidebar-row"><span className="muted">Próg 32% (dochód)</span><span>{fmtMoney(Math.max(0, dochodYtd))} / {fmtMoney(stawki.skalaProg)}</span></div>
+                <div style={{ marginTop: 6 }}><Progress value={dochodYtd / stawki.skalaProg} tone={dochodYtd > stawki.skalaProg ? 'red' : dochodYtd > stawki.skalaProg * 0.8 ? 'amber' : undefined} /></div>
+                {dochodYtd > stawki.skalaProg && <div className="field-hint">Nadwyżka ponad próg opodatkowana 32% — porównaj formy w zakładce Podatki.</div>}
               </div>
             )}
             {settings.formaOpodatkowania === 'liniowy' && (
               <div>
-                <div className="sidebar-row"><span className="muted">Odliczenie zdrowotnej (limit)</span><span>{fmtMoney(Math.min(r.zusZdrowotna, RATES_2026.liniowyZdrowotnaLimitRoczny))} / {fmtMoney(RATES_2026.liniowyZdrowotnaLimitRoczny)}</span></div>
-                <div style={{ marginTop: 6 }}><Progress value={r.zusZdrowotna / RATES_2026.liniowyZdrowotnaLimitRoczny} /></div>
+                <div className="sidebar-row"><span className="muted">Odliczenie zdrowotnej (limit)</span><span>{fmtMoney(Math.min(r.zusZdrowotna, stawki.liniowyZdrowotnaLimitRoczny))} / {fmtMoney(stawki.liniowyZdrowotnaLimitRoczny)}</span></div>
+                <div style={{ marginTop: 6 }}><Progress value={r.zusZdrowotna / stawki.liniowyZdrowotnaLimitRoczny} /></div>
               </div>
             )}
             {settings.formaOpodatkowania === 'ryczalt' && (
@@ -273,7 +289,7 @@ export function DashboardTab(): JSX.Element {
                   <span>{progRyczalt ? `${fmtMoney(przychodPoSpol)} / ${fmtMoney(progRyczalt)}` : 'najwyższy próg'}</span>
                 </div>
                 {progRyczalt && <div style={{ marginTop: 6 }}><Progress value={przychodPoSpol / progRyczalt} tone={przychodPoSpol / progRyczalt > 0.85 ? 'amber' : undefined} /></div>}
-                <div className="field-hint">obecnie {fmtMoney(ryczaltZdrowotna(przychodPoSpol))} / mies.</div>
+                <div className="field-hint">obecnie {fmtMoney(ryczaltZdrowotna(przychodPoSpol, stawki.ryczaltZdrowotnaTiers))} / mies.</div>
               </div>
             )}
           </div>

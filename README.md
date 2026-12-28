@@ -33,8 +33,12 @@ docker compose logs -f
 
 Dane SQLite żyją w `./data/frank.sqlite` na hoście (bind-mount `./data:/data`,
 `FRANK_DATA_DIR=/data`). Montuj katalog, nie pojedynczy plik — SQLite dopisuje
-obok pliki `-wal`/`-shm`. Kopia pliku = backup (najlepiej przy zatrzymanym kontenerze).
-Pierwsze uruchomienie seeduje demo (faktura 20 000 zł + 2 koszty) — tak samo jak tryb lokalny frontendu.
+obok pliki `-wal`/`-shm`. Nowa baza startuje pusta (bez danych przykładowych).
+
+**Kopie zapasowe robią się same**: `./data/backups/frank-backup-RRRR-MM-DD_GG-mm-ss_auto.json`
+(do 5 minut od zmiany danych i co najmniej raz dziennie; zostaje 20 ostatnich, jedna na dzień z ostatnich
+30 dni i jedna na każdy wcześniejszy miesiąc). Import i eksport: Ustawienia → Kopie zapasowe.
+Inny folder: zmienna `FRANK_BACKUP_DIR`. Plik zawiera token KSeF, certyfikat z kluczem prywatnym i dane osobowe — nie udostępniaj go.
 
 ## Wdrożenie (Docker / GHCR)
 
@@ -94,10 +98,11 @@ sekcję `build: .`, więc `docker compose up --build -d` zbuduje obraz lokalnie.
 - **Stawki ryczałtu**: pełne 10 stawek (art. 12) z tabelą referencyjną; stawka domyślna +
   per pozycja faktury, PIT dzieli odliczenie ZUS proporcjonalnie (wymóg ewidencji wg stawek).
 - **Integracje i wysyłka** (zakładka + `docs/INTEGRACJE.md`): prawdziwy **JPK_V7M XML** wg schematu MF,
-  **KSeF FA(3)**-like + mock bramki (`/api/mock/ksef/*`, tryb demo/prod + token),
-  **ZUS DRA** per miesiąc ze statusami i edytowalnymi kwotami (`/api/mock/zus/dra`),
-  **odbiór faktur z KSeF** z importem jako koszty (`/api/mock/ksef/faktury`), **mikrorachunek** z NIP (`/api/mikrorachunek`),
-  kursy **NBP** z cache (`/api/nbp/kurs`), **stawki roczne** (`/api/slowniki/stawki?rok=`),
+  **KSeF FA(3)** certyfikatem albo tokenem (tylko produkcja), **ZUS DRA** jako plik KEDU do Płatnika/ePłatnika,
+  **odbiór faktur z KSeF** z importem jako koszty, **mikrorachunek** z NIP (`/api/mikrorachunek`).
+- **Deklaracje**: rejestr tego, co już poszło (JPK_V7, ZUS DRA, zeznanie roczne, faktury w KSeF) ze statusem,
+  numerem referencyjnym, UPO i XML; wysyłki z innego programu oznaczasz ręcznie.
+- **Słowniki i klucze**: kursy **NBP** z cache (`/api/nbp/kurs`), **stawki roczne** (`/api/slowniki/stawki?rok=`),
   pola na klucz GUS / NRS / e-Doręczenia w Ustawieniach.
 
 ## API
@@ -111,11 +116,16 @@ sekcję `build: .`, więc `docker compose up --build -d` zbuduje obraz lokalnie.
 | GET | `/api/taxes/monthly?month=yyyy-MM` | Sumy + zaliczka PIT + VAT + ZUS |
 | GET | `/api/taxes/yearly?year=yyyy` | Miesiące + przychód/koszty YTD + roczny PIT |
 | GET | `/api/slowniki/pkd`, `/api/slowniki/ryczalt` | Dane referencyjne (PKD, 10 stawek) |
-| GET | `/api/slowniki/stawki?rok=` | Stawki roczne ZUS/limitów (2025/2026, fallback: najnowszy ≤ rok) |
+| GET | `/api/slowniki/stawki?rok=` | Stawki roczne ZUS/limitów (2025–2027 + lista `nieogloszone`; późniejszy rok: ostatnia tabela) |
 | GET | `/api/rejestry/podmiot?nip=` | Podmiot z rejestrów (Biała Lista → KRS); 400/404/504 |
-| POST | `/api/mock/ksef/wyslij` | Mock KSeF 2.0: przyjmuje fakturę, zwraca `ksefId` + `upoId` |
-| GET | `/api/mock/ksef/faktury` | Mock KSeF: faktury zakupowe do odbioru (fixtures FA(3)-like) |
-| POST | `/api/mock/zus/dra` | Mock eZUS: waliduje sumy, zwraca potwierdzenie + XML DRA |
+| PATCH | `/api/settings` | Zmiana wybranych pól ustawień (token i klucze zmieniają się tylko tędy) |
+| POST | `/api/ksef/wyslij`, `/api/ksef/odbior`, `/api/ksef/sprawdz` | KSeF 2.0 produkcja: wysyłka FA(3), faktury zakupowe, test połączenia |
+| GET/PUT/DELETE | `/api/ksef/status`, `/api/ksef/certyfikat` | Sposób logowania i ważność certyfikatu KSeF; zapis i usunięcie certyfikatu |
+| GET/POST | `/api/jpk/podglad`, `/api/jpk/wyslij` | JPK_V7M/V7K: XML + walidacja XSD, wysyłka do MF |
+| POST | `/api/zus/kedu` | Plik KEDU 5.7 z walidacją XSD ZUS |
+| GET/POST | `/api/wysylki`, `/reczne`, `/{id}/odswiez`, `/{id}/upo`, `/{id}/xml` | Rejestr wysłanych deklaracji i faktur |
+| GET/POST | `/api/backup` | Kopie zapasowe: lista, utworzenie, pobranie, import |
+| GET/PUT | `/api/magazyn` | Odhaczone płatności, korekty DRA, środki trwałe, przebieg, zdjęcia, logo |
 | GET | `/api/nbp/kurs?waluta=&data=` | Kurs NBP (tabela A→C, fallback statyczny); `PLN` → 1 |
 | GET | `/api/mikrorachunek?nip=` | Mikrorachunek wyliczony z NIP (zweryfikuj w generatorze MF) |
 
@@ -129,7 +139,7 @@ Kształty JSON 1:1 z typami frontendu (`frontend/src-shared/tax/types.ts`), kluc
 - **Dwa silniki podatkowe (świadomie)**: TS w `frontend/src-shared/tax/` liczy natychmiast w UI
   (podgląd, wykresy), C# w `backend/Frank.Api/Tax/` liczy autorytatywnie dla zapisanych danych.
   Testy `tax.test.ts` i `TaxCalcTests.cs` są parzyste (te same 9 przypadków) — rozjazd wyłapie CI.
-- **Frontend bez API też działa**: `initStore()` próbuje `/api`, przy braku backendu spada do
-  localStorage (badge „tryb lokalny” w nawigacji). Mutacje zawsze zapisują lokalnie,
-  do API synchronizują fire-and-forget gdy jest online.
+- **Źródłem prawdy jest serwer**: zmiany trafiają do trwałej kolejki w przeglądarce (`frank-kolejka`)
+  i stamtąd kolejno do API. Gdy serwera nie ma, menu pokazuje „Brak połączenia • czeka: N”, a kolejka
+  wysyła się sama po powrocie połączenia, także po zamknięciu karty.
 - CORS dla Vite dev (`http://localhost:5173`) tylko w Development; w Dockerze same-origin.

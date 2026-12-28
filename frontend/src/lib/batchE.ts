@@ -4,6 +4,7 @@
 import type { CostInvoice, SalesInvoice, TaxpayerSettings } from '../../src-shared/tax/types.js';
 import { brakKursu, salesVat, salesVatPln } from '../../src-shared/tax/vat.js';
 import { czyNipPoprawny } from '../../src-shared/tax/integrations.js';
+import { doWyslaniaKsef } from './ksef.js';
 import { brakiArt106e } from './quickwins.js';
 import { kwotaSlownie } from './slownie.js';
 
@@ -154,7 +155,7 @@ export function audytPrzedWysylka(args: {
 
   // 3. Poprawność pozycji w miesiącu
   const zlePozycje = fakturyM.filter(
-    (s) => s.pozycje.length === 0 || s.pozycje.some((p) => !p.nazwa.trim() || p.ilosc <= 0 || p.cenaNetto < 0),
+    (s) => s.pozycje.length === 0 || s.pozycje.some((p) => !p.nazwa.trim() || (s.rodzaj === 'korygujaca' ? p.ilosc === 0 : p.ilosc <= 0) || p.cenaNetto < 0),
   );
   out.push(
     zlePozycje.length === 0
@@ -168,7 +169,7 @@ export function audytPrzedWysylka(args: {
   );
 
   // 4. NIP-y nabywców
-  const zleNipy = fakturyM.filter((s) => s.kontrahent.nip && !czyNipPoprawny(s.kontrahent.nip));
+  const zleNipy = fakturyM.filter((s) => /^(PL)?[\d\s-]+$/i.test(s.kontrahent.nip.trim()) && !czyNipPoprawny(s.kontrahent.nip.replace(/^\s*PL/i, '')));
   const bezNipu = fakturyM.filter((s) => !s.kontrahent.nip.trim());
   out.push({
     id: 'nipy-nabywcow',
@@ -197,31 +198,6 @@ export function audytPrzedWysylka(args: {
         opis: zBrakami.slice(0, 3).map((x) => `${x.numer}: brak ${x.braki.join(', ')}`).join(' • ') +
           (zBrakami.length > 3 ? ` (+${zBrakami.length - 3} kolejnych)` : ''),
       },
-  );
-
-  // 5. Bramka >15k: Biała Lista lub MPP
-  const duzeBez = fakturyM.filter((s) => {
-    const brutto = salesVat(s).brutto;
-    return brutto > 15000 && !s.mpp && !s.bialaListaSprawdzona;
-  });
-  const duzeMpp = fakturyM.filter((s) => salesVat(s).brutto > 15000 && s.mpp);
-  out.push(
-    duzeBez.length === 0
-      ? {
-          id: 'bramka-15k',
-          tytul: 'Bramka 15 000 zł',
-          status: 'ok',
-          opis:
-            duzeMpp.length > 0
-              ? `${duzeMpp.length} faktur powyżej 15 tys. z MPP — sprawdzenie Białej Listy nie jest wymagane.`
-              : 'Brak faktur powyżej 15 tys. albo wszystkie mają MPP / potwierdzenie Białej Listy.',
-        }
-      : {
-          id: 'bramka-15k',
-          tytul: 'Bramka 15 000 zł',
-          status: 'blad',
-          opis: `${duzeBez.map((s) => s.numer).join(', ')} — brutto >15 tys. bez MPP i bez sprawdzenia Białej Listy. Grozi solidarna odpowiedzialność VAT (escape: MPP albo ZAW-NR w 7 dni).`,
-        },
   );
 
   // 5b. Rodzaje faktur: korekta z odwołaniem, zał. 15 → MPP, uproszczona ≤450 zł
@@ -276,14 +252,14 @@ export function audytPrzedWysylka(args: {
   );
 
   // 7. Niewysłane do KSeF
-  const niewyslane = fakturyM.filter((s) => s.status === 'wystawiona');
+  const niewyslane = fakturyM.filter(doWyslaniaKsef);
   out.push({
     id: 'ksef-niewyslane',
     tytul: 'Wysyłka KSeF',
     status: niewyslane.length > 0 ? 'warn' : 'ok',
     opis:
       niewyslane.length > 0
-        ? `${niewyslane.length} wystawionych czeka na KSeF: ${niewyslane.map((s) => s.numer).join(', ')} — wyślij masowo jednym klikiem w Integracjach.`
+        ? `${niewyslane.length} wystawionych czeka na KSeF: ${niewyslane.map((s) => s.numer).join(', ')} — wyślij je w zakładce KSeF.`
         : 'Wszystkie faktury miesiąca wysłane do KSeF (albo brak faktur).',
   });
 

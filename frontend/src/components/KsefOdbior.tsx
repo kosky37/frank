@@ -1,17 +1,27 @@
 import { useState, type JSX } from 'react';
 import { addCost, uid, useStore } from '../lib/store.js';
-import { api, ApiError, type KsefMeta } from '../lib/api.js';
-import { fmtMoney } from '../lib/format.js';
-import { Badge } from './ui.js';
+import type { CostInvoice } from '../../src-shared/tax/types.js';
+import { api, bladApi, type KsefMeta } from '../lib/api.js';
+import { addDaysISO, fmtMoney, formatDataPL, todayISO } from '../lib/format.js';
+import { useKsef } from '../lib/ksef.js';
+import { Badge, Field } from './ui.js';
 
-function bladApi(e: unknown): string {
-  if (e instanceof ApiError) return `HTTP ${e.status}: ${e.message}`;
-  return e instanceof Error ? e.message : 'Nieznany błąd';
+function cyfry(v: string | null | undefined): string {
+  return (v ?? '').replace(/\D/g, '');
+}
+
+export function znajdzKoszt(costs: CostInvoice[], f: KsefMeta): CostInvoice | undefined {
+  return costs.find((c) => c.ksefId === f.ksefNumber)
+    ?? costs.find((c) => c.numer.trim().toLowerCase() === f.invoiceNumber.trim().toLowerCase()
+      && (!cyfry(c.nipWystawcy) || !cyfry(f.seller?.nip) || cyfry(c.nipWystawcy) === cyfry(f.seller?.nip)));
 }
 
 /** Odbiór faktur zakupowych z KSeF 2.0 + import jako koszty. */
 export function KsefOdbior(): JSX.Element {
-  const { costs, settings } = useStore();
+  const { costs } = useStore();
+  const { metoda } = useKsef();
+  const [od, setOd] = useState(() => addDaysISO(todayISO(), -30));
+  const [doDnia, setDoDnia] = useState(todayISO);
   const [faktury, setFaktury] = useState<KsefMeta[] | null>(null);
   const [info, setInfo] = useState('');
   const [ladowanie, setLadowanie] = useState(false);
@@ -20,25 +30,20 @@ export function KsefOdbior(): JSX.Element {
     setLadowanie(true);
     setInfo('');
     try {
-      const r = await api.ksef.odbior();
+      const r = await api.ksef.odbior(od, doDnia);
       const lista = r.wynik.invoices ?? [];
       setFaktury(lista);
-      const dopisek = r.wynik.hasMore ? ' (to pierwsze 50 — zawęź zakres w razie potrzeby)' : '';
-      setInfo(
-        `Pobrano ${lista.length} faktur z KSeF (${r.srodowisko})${dopisek}. ` +
-        `UPO i treść każdej faktury weryfikuj w Aplikacji Podatnika.`,
-      );
+      const dopisek = r.wynik.hasMore ? ' (to nie wszystkie — zawęź zakres dat)' : '';
+      setInfo(lista.length > 0 ? `Znaleziono faktur: ${lista.length}${dopisek}.` : 'Brak faktur w wybranym okresie.');
     } catch (e) {
-      setInfo(
-        `Błąd odbioru: ${bladApi(e)}. Sprawdź token KSeF i środowisko (test/demo/prod) w Ustawieniach → Integracje.`,
-      );
+      setInfo(`Nie udało się pobrać faktur: ${bladApi(e)}`);
     } finally {
       setLadowanie(false);
     }
   }
 
   function importuj(f: KsefMeta): void {
-    if (costs.some((c) => c.numer === f.invoiceNumber)) {
+    if (znajdzKoszt(costs, f)) {
       setInfo(`Faktura ${f.invoiceNumber} jest już zaksięgowana — pominięto duplikat.`);
       return;
     }
@@ -67,10 +72,11 @@ export function KsefOdbior(): JSX.Element {
       <h3>Odbiór faktur z KSeF</h3>
       <p className="muted">
         Faktury zakupowe wystawione na Twój NIP trafiają do KSeF — pobierz je i zaksięguj jednym klikiem.
-        {(settings.ksefSrodowisko ?? 'test') !== 'prod' && ' Środowisko testowe współdzielą integratorzy — nie używaj prawdziwych danych.'}
       </p>
       <div className="row">
-        <button className="btn" disabled={ladowanie} onClick={() => void pobierz()}>
+        <Field label="Od"><input type="date" value={od} max={doDnia} onChange={(e) => setOd(e.target.value)} /></Field>
+        <Field label="Do"><input type="date" value={doDnia} min={od} max={todayISO()} onChange={(e) => setDoDnia(e.target.value)} /></Field>
+        <button className="btn" style={{ alignSelf: 'end' }} disabled={ladowanie || !metoda || !od || !doDnia} onClick={() => void pobierz()}>
           {ladowanie ? 'Pobieranie…' : 'Pobierz faktury z KSeF'}
         </button>
       </div>
@@ -82,15 +88,15 @@ export function KsefOdbior(): JSX.Element {
             </thead>
             <tbody>
               {faktury.length === 0 && (
-                <tr><td colSpan={6} className="muted">Brak nowych faktur w KSeF.</td></tr>
+                <tr><td colSpan={6} className="muted">Brak faktur w wybranym okresie.</td></tr>
               )}
               {faktury.map((f) => {
-                const jest = costs.some((c) => c.numer === f.invoiceNumber);
+                const jest = !!znajdzKoszt(costs, f);
                 return (
                   <tr key={f.ksefNumber}>
                     <td><b>{f.invoiceNumber}</b><div className="muted">{f.ksefNumber}</div></td>
                     <td>{f.seller?.name ?? '—'}<div className="muted">NIP {f.seller?.nip ?? '?'}</div></td>
-                    <td>{(f.issueDate ?? '').slice(0, 10)}</td>
+                    <td>{formatDataPL(f.issueDate ?? '')}</td>
                     <td className="num">{fmtMoney(Number(f.grossAmount ?? 0))}</td>
                     <td>{jest ? <Badge tone="green">zaksięgowana</Badge> : <Badge tone="amber">nowa</Badge>}</td>
                     <td className="actions">

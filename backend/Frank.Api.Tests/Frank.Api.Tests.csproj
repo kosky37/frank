@@ -19,7 +19,16 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Include="..\..\frontend\src-shared\tax\parzystosc.json" Link="parzystosc.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\frontend\src-shared\tax\pit28-przyklady.json" Link="pit28-przyklady.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Frank.Api\Frank.Api.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="Dane\*.xsd" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

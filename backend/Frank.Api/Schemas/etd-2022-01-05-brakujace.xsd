@@ -5,7 +5,7 @@
      a nieobecnych w publikowanym pliku v10 (zawiera tylko typy podmiotowe).
      Definicje zgodne z bazowymi typami MF (jak w StrukturyDanych_v12-0E).
      Plik pomocniczy Frank-JDG — nie jest dokumentem MF. -->
-<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+<xsd:schema xmlns:etd="http://crd.gov.pl/xml/schematy/dziedzinowe/mf/2022/01/05/eD/DefinicjeTypy/" xmlns:xsd="http://www.w3.org/2001/XMLSchema"
   xmlns:kk="http://crd.gov.pl/xml/schematy/dziedzinowe/mf/2023/09/06/eD/KodyKrajow/"
   targetNamespace="http://crd.gov.pl/xml/schematy/dziedzinowe/mf/2022/01/05/eD/DefinicjeTypy/"
   elementFormDefault="qualified">
@@ -85,6 +85,61 @@
     <xsd:restriction base="xsd:byte">
       <xsd:enumeration value="1" />
       <xsd:enumeration value="2" />
+    </xsd:restriction>
+  </xsd:simpleType>
+  <xsd:simpleType name="TZnakowy">
+    <xsd:restriction base="xsd:token">
+      <xsd:minLength value="1" />
+      <xsd:maxLength value="240" />
+    </xsd:restriction>
+  </xsd:simpleType>
+  <xsd:simpleType name="TJednAdmin">
+    <xsd:restriction base="xsd:token">
+      <xsd:maxLength value="36" />
+      <xsd:minLength value="1" />
+    </xsd:restriction>
+  </xsd:simpleType>
+  <xsd:simpleType name="TUlica">
+    <xsd:restriction base="etd:TZnakowy">
+      <xsd:maxLength value="65" />
+    </xsd:restriction>
+  </xsd:simpleType>
+  <xsd:simpleType name="TNrBudynku">
+    <xsd:restriction base="etd:TZnakowy">
+      <xsd:maxLength value="9" />
+    </xsd:restriction>
+  </xsd:simpleType>
+  <xsd:simpleType name="TNrLokalu">
+    <xsd:restriction base="etd:TZnakowy">
+      <xsd:maxLength value="10" />
+    </xsd:restriction>
+  </xsd:simpleType>
+  <xsd:simpleType name="TMiejscowosc">
+    <xsd:restriction base="xsd:token">
+      <xsd:maxLength value="56" />
+      <xsd:minLength value="1" />
+    </xsd:restriction>
+  </xsd:simpleType>
+  <xsd:simpleType name="TKodPocztowy">
+    <xsd:restriction base="etd:TZnakowy">
+      <xsd:maxLength value="8" />
+    </xsd:restriction>
+  </xsd:simpleType>
+  <xsd:simpleType name="TImie">
+    <xsd:restriction base="xsd:token">
+      <xsd:minLength value="1" />
+      <xsd:maxLength value="30" />
+    </xsd:restriction>
+  </xsd:simpleType>
+  <xsd:simpleType name="TNazwisko">
+    <xsd:restriction base="xsd:token">
+      <xsd:maxLength value="81" />
+      <xsd:minLength value="1" />
+    </xsd:restriction>
+  </xsd:simpleType>
+  <xsd:simpleType name="TNrPESEL">
+    <xsd:restriction base="xsd:string">
+      <xsd:pattern value="\d{11}" />
     </xsd:restriction>
   </xsd:simpleType>
 </xsd:schema>

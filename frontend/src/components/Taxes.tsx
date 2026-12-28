@@ -1,23 +1,15 @@
 import { type JSX } from 'react';
-import { pitRoczny } from '../../src-shared/tax/pit.js';
 import { round2 } from '../../src-shared/tax/vat.js';
-import { buildPitRocznyXmlFull } from '../../src-shared/tax/integrations.js';
 import { dostepneLata, ustawRok, useRok, useStore } from '../lib/store.js';
 import { useRozliczenie } from '../lib/rozliczenie.js';
 import { useSubTab } from '../lib/router.js';
 import { fmtMoney, monthLabel, todayISO } from '../lib/format.js';
+import { PitRoczny } from './PitRoczny.js';
 import { Porownywarka } from './Porownywarka.js';
+import { StawkiNieogloszone } from './StawkiNieogloszone.js';
 import { Ulgi } from './Ulgi.js';
 import { UeVies } from './UeVies.js';
-import { Icon, Tabs, toast } from './ui.js';
-
-function download(name: string, text: string): void {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([text], { type: 'application/xml;charset=utf-8' }));
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-}
+import { Tabs } from './ui.js';
 
 const ZAKLADKI = ['miesiace', 'roczny', 'porownanie', 'ue'] as const;
 type Zakladka = (typeof ZAKLADKI)[number];
@@ -33,16 +25,6 @@ export function TaxesTab(): JSX.Element {
   const dzis = todayISO();
   const biezacy = dzis.slice(0, 7);
 
-  const roczny = pitRoczny({
-    przychod: r.przychod,
-    koszty: r.koszty,
-    zusSpoleczneRok: r.zusSpoleczne,
-    zusZdrowotnaRok: r.zusZdrowotna,
-    settings,
-    ryczaltSplit: r.ryczaltSplit,
-  });
-  const doplata = round2(roczny.podatek - r.pitZaliczki);
-  const pelnyRok = r.miesiace.length > 0 && r.miesiace[r.miesiace.length - 1].miesiac.endsWith('-12');
   const dochod = round2(r.przychod - r.koszty - r.zusSpoleczne);
   const ueCount = sales.filter((s) => s.dataSprzedazy.startsWith(`${rok}-`) && /^[A-Z]{2}/.test(s.kontrahent.nip) && !s.kontrahent.nip.startsWith('PL')).length;
 
@@ -89,6 +71,8 @@ export function TaxesTab(): JSX.Element {
         )}
       </div>
 
+      <StawkiNieogloszone rok={rok} settings={tab === 'porownanie' ? { ...settings, formaOpodatkowania: 'ryczalt' } : settings} />
+
       <Tabs
         value={tab}
         onChange={setTab}
@@ -119,7 +103,7 @@ export function TaxesTab(): JSX.Element {
                   <th className="num">Przychód</th>
                   <th className="num">Koszty</th>
                   <th className="num">Dochód</th>
-                  <th className="num">Społeczne</th>
+                  <th className="num">Społeczne + FP</th>
                   <th className="num">Zdrowotna</th>
                   <th className="num">Zaliczka PIT</th>
                   {settings.vatowiec && <th className="num">VAT</th>}
@@ -171,57 +155,17 @@ export function TaxesTab(): JSX.Element {
 
       {tab === 'roczny' && (
         <>
-          <div className="card">
-            <div className="card-head">
-              <div>
-                <h3>Zeznanie roczne {roczny.formularz} za {rok}</h3>
-                <p>{pelnyRok ? 'Pełny rok' : `Stan na dziś (${r.miesiace.length} mies.) — pełne liczby po grudniu`} • składasz w Twój e-PIT od 15 lutego do 30 kwietnia {rok + 1}</p>
-              </div>
-              <button
-                className="btn secondary small"
-                title="Roboczy XML z PIT/B i PIT-DS — do porównania z e-PIT"
-                onClick={() => {
-                  download(
-                    `ePIT-${roczny.formularz}-${rok}.xml`,
-                    buildPitRocznyXmlFull(roczny.formularz, String(rok), {
-                      przychod: r.przychod,
-                      koszty: r.koszty,
-                      podatek: roczny.podatek,
-                      danina: roczny.danina ?? 0,
-                      pitB: [{ opis: 'Pozarolnicza działalność gospodarcza', przychod: r.przychod, koszty: r.koszty }],
-                    }).payload,
-                  );
-                  toast('Pobrano roboczy XML zeznania');
-                }}
-              >
-                <Icon name="download" size={15} /> XML roboczy
-              </button>
-            </div>
-            <dl className="dl" style={{ maxWidth: 520 }}>
-              <dt>Przychód</dt><dd>{fmtMoney(r.przychod)}</dd>
-              {settings.formaOpodatkowania !== 'ryczalt' && <><dt>Koszty</dt><dd>{fmtMoney(r.koszty)}</dd></>}
-              <dt>Odliczone składki</dt><dd>{fmtMoney(roczny.skladkiOdliczone)}</dd>
-              <dt>Podstawa opodatkowania</dt><dd>{fmtMoney(roczny.podstawa)}</dd>
-              <dt>Podatek należny</dt><dd><b>{fmtMoney(roczny.podatek)}</b></dd>
-              <dt>Wpłacone zaliczki</dt><dd>{fmtMoney(r.pitZaliczki)}</dd>
-              <dt style={{ fontWeight: 650, color: 'var(--text)' }}>{doplata >= 0 ? 'Do dopłaty' : 'Nadpłata'}</dt>
-              <dd style={{ fontWeight: 700, fontSize: 16 }} className={doplata < 0 ? 'text-green' : ''}>{fmtMoney(Math.abs(doplata))}</dd>
-            </dl>
-            <p className="muted" style={{ marginBottom: 0 }}>{roczny.opis}.</p>
-            {(roczny.danina ?? 0) > 0 && (
-              <div className="warn" style={{ marginTop: 10 }}>
-                Danina solidarnościowa (PIT-DS): <b>{fmtMoney(roczny.danina ?? 0)}</b> — 4% od dochodu ponad 1 mln zł.
-              </div>
-            )}
-          </div>
+          <PitRoczny key={rok} rok={rok} r={r} sales={sales} settings={settings} />
           <Ulgi
             forma={settings.formaOpodatkowania}
             dochodSkala={Math.max(0, dochod)}
             przychodRoczny={r.przychod}
             stawkaRyczaltu={settings.stawkaRyczaltu}
             ryczaltSplit={r.ryczaltSplit}
-            odliczenieRyczalt={round2(r.zusSpoleczne + r.zusZdrowotna * 0.5)}
-            spoleczneRoczne={r.zusSpoleczne}
+            odliczenieRyczalt={round2(r.miesiace.reduce((a, m) => a + m.odliczone.spoleczne + m.odliczone.zdrowotna * 0.5, 0))}
+            spoleczneRoczne={round2(r.miesiace.reduce((a, m) => a + m.odliczone.spoleczne, 0))}
+            rok={rok}
+            miesiace={r.miesiace.length}
             zdrowotnaZapłacona={r.zusZdrowotna}
           />
         </>

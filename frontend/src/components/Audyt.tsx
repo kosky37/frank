@@ -1,6 +1,7 @@
 import { useMemo, type JSX } from 'react';
 import type { SalesInvoice, TaxpayerSettings } from '../../src-shared/tax/types.js';
 import { audytPrzedWysylka } from '../lib/batchE.js';
+import { monthLabel } from '../lib/format.js';
 import { Badge } from './ui.js';
 
 /** Checklista „audyt przed wysyłką" — blokery i ostrzeżenia dla miesiąca. */
@@ -16,13 +17,13 @@ export function Audyt({ miesiac, sales, settings }: {
   return (
     <div className="card">
       <div className="card-head">
-        <h3>Audyt przed wysyłką ({miesiac})</h3>
+        <h3>Kontrola przed wysyłką — {monthLabel(miesiac)}</h3>
         {bledy === 0 && ostrzezenia === 0 ? (
           <Badge tone="green">czysto</Badge>
         ) : bledy > 0 ? (
-          <Badge tone="red">{bledy} blokery</Badge>
+          <Badge tone="red">do poprawy: {bledy}</Badge>
         ) : (
-          <Badge tone="amber">{ostrzezenia} ostrzeżenia</Badge>
+          <Badge tone="amber">uwagi: {ostrzezenia}</Badge>
         )}
       </div>
       <div className="unpaid audit-list">
@@ -44,7 +45,7 @@ export function Audyt({ miesiac, sales, settings }: {
       </div>
       {bledy > 0 && (
         <p className="muted" style={{ marginTop: 8 }}>
-          Usuń blokery (czerwone) zanim wyślesz JPK / KSeF / DRA — urząd ich nie wybaczy.
+          Popraw czerwone pozycje, zanim wyślesz dokumenty do urzędu.
         </p>
       )}
     </div>

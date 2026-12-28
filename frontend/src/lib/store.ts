@@ -1,7 +1,9 @@
 import { useSyncExternalStore } from 'react';
 import type { CostInvoice, SalesInvoice, TaxpayerSettings } from '../../src-shared/tax/types.js';
 import { DEFAULT_SETTINGS } from '../../src-shared/tax/rates2026.js';
-import { api, type ContractorFull } from './api.js';
+import { api, bladApi, mapSettingsOut, type ContractorFull } from './api.js';
+import { oczekujace, oproznij, skonfigurujKolejke, wersjaZmian, zlec } from './kolejka.js';
+import { pobierzMagazyn, usunZdjecie, zastosujMagazyn } from './magazyn.js';
 import { toast } from '../components/ui.js';
 
 export interface Store {
@@ -15,52 +17,10 @@ export type BackendStatus = 'unknown' | 'online' | 'local';
 
 const KEY = 'frank-jdg-v1';
 
-function demoState(): Store {
-  return {
-    sales: [
-      {
-        id: 'demo1',
-        numer: '1/01/2026',
-        kontrahent: { id: 'k1', nazwa: 'Acme Sp. z o.o.', nip: '5250000000', adres: 'Warszawa' },
-        dataWystawienia: '2026-01-31',
-        dataSprzedazy: '2026-01-31',
-        terminPlatnosci: '2026-02-14',
-        pozycje: [{ nazwa: 'Usługi programistyczne 01/2026', ilosc: 1, cenaNetto: 20000, stawkaVat: 0.23, stawkaRyczaltu: 0.12 }],
-        status: 'wystawiona',
-        zaplacona: true,
-      },
-    ],
-    costs: [
-      {
-        id: 'demo-c1',
-        numer: 'FV/ORLEN/1',
-        wystawca: 'Orlen',
-        dataZakupu: '2026-01-10',
-        dataKsiegowania: '2026-01-10',
-        kategoria: 'paliwo',
-        pojazdowy: true,
-        uzytkowaniePojazdu: 'mieszany',
-        netto: 1000,
-        stawkaVat: 0.23,
-        opis: 'paliwo — mix 50% VAT / 75% PIT',
-      },
-      {
-        id: 'demo-c2',
-        numer: 'FV/COMPUTRONIK/2',
-        wystawca: 'Komputronik',
-        dataZakupu: '2026-01-12',
-        dataKsiegowania: '2026-01-12',
-        kategoria: 'sprzet',
-        pojazdowy: false,
-        uzytkowaniePojazdu: 'mieszany',
-        netto: 5000,
-        stawkaVat: 0.23,
-        opis: 'dysk SSD + RAM',
-      },
-    ],
-    settings: DEFAULT_SETTINGS,
-    contractors: [],
-  };
+const DEMO_IDS = new Set(['demo1', 'demo-c1', 'demo-c2']);
+
+function pustyStan(): Store {
+  return { sales: [], costs: [], settings: DEFAULT_SETTINGS, contractors: [] };
 }
 
 function normalizeSettings(s: TaxpayerSettings): TaxpayerSettings {
@@ -82,8 +42,8 @@ function loadLocal(): Store {
     if (raw) {
       const p = JSON.parse(raw) as Store;
       return {
-        sales: p.sales ?? [],
-        costs: p.costs ?? [],
+        sales: (p.sales ?? []).filter((x) => !DEMO_IDS.has(x.id)),
+        costs: (p.costs ?? []).filter((x) => !DEMO_IDS.has(x.id)),
         settings: normalizeSettings(p.settings ?? DEFAULT_SETTINGS),
         contractors: p.contractors ?? [],
       };
@@ -91,13 +51,13 @@ function loadLocal(): Store {
   } catch {
     /* ignore */
   }
-  return demoState();
+  return pustyStan();
 }
 
 let state: Store =
   typeof localStorage !== 'undefined'
     ? loadLocal()
-    : { sales: [], costs: [], settings: DEFAULT_SETTINGS, contractors: [] };
+    : pustyStan();
 let backend: BackendStatus = 'unknown';
 const listeners = new Set<() => void>();
 
@@ -120,23 +80,68 @@ function subscribe(fn: () => void): () => void {
   };
 }
 
-/** Start: próba pobrania stanu z API, fallback do localStorage. */
-export async function initStore(): Promise<BackendStatus> {
-  try {
-    const [sales, costs, settings, contractors] = await Promise.all([
+function ustawBackend(b: BackendStatus): void {
+  if (backend === b) return;
+  backend = b;
+  emit();
+}
+
+async function pobierzWszystko(): Promise<boolean> {
+  for (let proba = 0; proba < 5; proba++) {
+    if (oczekujace() > 0 && !(await oproznij())) return false;
+    const wersja = wersjaZmian();
+    const [sales, costs, settings, contractors, magazyn] = await Promise.all([
       api.sales(),
       api.costs(),
       api.settings(),
       api.contractors(),
+      pobierzMagazyn(),
     ]);
+    if (wersja !== wersjaZmian() || oczekujace() > 0) continue;
     state = { sales, costs, settings, contractors };
-    backend = 'online';
-  } catch {
-    state = loadLocal();
-    backend = 'local';
+    ostatnieOdswiezenie = Date.now();
+    persist();
+    zastosujMagazyn(magazyn);
+    return true;
   }
-  persist();
-  emit();
+  return true;
+}
+
+let ostatnieOdswiezenie = 0;
+let odswiezanie: Promise<boolean> | null = null;
+
+export function odswiezStore(): Promise<boolean> {
+  odswiezanie ??= pobierzWszystko()
+    .catch(() => false)
+    .then((ok) => {
+      backend = ok ? 'online' : 'local';
+      emit();
+      return ok;
+    })
+    .finally(() => {
+      odswiezanie = null;
+    });
+  return odswiezanie;
+}
+
+export async function initStore(): Promise<BackendStatus> {
+  skonfigurujKolejke({
+    naOdrzucenie: (op, e) => {
+      console.warn('Serwer odrzucił zmianę', op.metoda, op.sciezka, e.status);
+      toast(`Serwer odrzucił zmianę: ${bladApi(e)}`, 'err');
+      void odswiezStore();
+    },
+    naStan: (polaczono) => {
+      if (!polaczono) ustawBackend('local');
+    },
+  });
+  await odswiezStore();
+  setInterval(() => {
+    if (backend !== 'online') void odswiezStore();
+  }, 15000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && Date.now() - ostatnieOdswiezenie > 30000) void odswiezStore();
+  });
   return backend;
 }
 
@@ -154,14 +159,6 @@ export function getBackend(): BackendStatus {
 
 export function useBackend(): BackendStatus {
   return useSyncExternalStore(subscribe, getBackend, getBackend);
-}
-
-function sync(fn: () => Promise<unknown>): void {
-  if (backend !== 'online') return;
-  void fn().catch((e: unknown) => {
-    console.warn('sync API failed:', e);
-    toast(`Nie zapisano na serwerze: ${e instanceof Error ? e.message : 'błąd API'} (dane zostały lokalnie)`, 'err');
-  });
 }
 
 // --- wybrany rok rozliczeniowy (wspólny dla Pulpitu, Podatków i Terminów) ---
@@ -210,99 +207,77 @@ export function dostepneLata(s: Store): number[] {
   return out;
 }
 
-let settingsTimer: ReturnType<typeof setTimeout> | undefined;
-
 export function addSale(inv: SalesInvoice): void {
   state = { ...state, sales: [...state.sales, inv] };
   persist();
   emit();
-  sync(() => api.addSale(inv));
+  zlec('POST', '/sales', inv);
 }
 
 export function removeSale(id: string): void {
   state = { ...state, sales: state.sales.filter((x) => x.id !== id) };
   persist();
   emit();
-  sync(() => api.deleteSale(id));
+  zlec('DELETE', `/sales/${encodeURIComponent(id)}`);
 }
 
 export function updateSale(inv: SalesInvoice): void {
   state = { ...state, sales: state.sales.map((x) => (x.id === inv.id ? inv : x)) };
   persist();
   emit();
-  sync(() => api.updateSale(inv));
+  zlec('PUT', `/sales/${encodeURIComponent(inv.id)}`, inv);
 }
 
 export function addCost(c: CostInvoice): void {
   state = { ...state, costs: [...state.costs, c] };
   persist();
   emit();
-  sync(() => api.addCost(c));
+  zlec('POST', '/costs', c);
 }
 
 export function removeCost(id: string): void {
   state = { ...state, costs: state.costs.filter((x) => x.id !== id) };
   persist();
   emit();
-  sync(() => api.deleteCost(id));
+  zlec('DELETE', `/costs/${encodeURIComponent(id)}`);
+  usunZdjecie(id);
 }
 
 export function updateCost(c: CostInvoice): void {
   state = { ...state, costs: state.costs.map((x) => (x.id === c.id ? c : x)) };
   persist();
   emit();
-  sync(() => api.updateCost(c));
+  zlec('PUT', `/costs/${encodeURIComponent(c.id)}`, c);
 }
 
 export function addContractor(c: ContractorFull): void {
   state = { ...state, contractors: [...state.contractors, c].sort((a, b) => a.nazwa.localeCompare(b.nazwa)) };
   persist();
   emit();
-  sync(() => api.addContractor(c));
+  zlec('POST', '/kontrahenci', c);
 }
 
 export function updateContractor(c: ContractorFull): void {
   state = { ...state, contractors: state.contractors.map((x) => (x.id === c.id ? c : x)) };
   persist();
   emit();
-  sync(() => api.updateContractor(c));
+  zlec('PUT', `/kontrahenci/${encodeURIComponent(c.id)}`, c);
 }
 
 export function removeContractor(id: string): void {
   state = { ...state, contractors: state.contractors.filter((x) => x.id !== id) };
   persist();
   emit();
-  sync(() => api.deleteContractor(id));
+  zlec('DELETE', `/kontrahenci/${encodeURIComponent(id)}`);
 }
 
 export function updateSettings(patch: Partial<TaxpayerSettings>): void {
   state = { ...state, settings: { ...state.settings, ...patch } };
   persist();
   emit();
-  if (backend !== 'online') return;
-  if (settingsTimer) clearTimeout(settingsTimer);
-  settingsTimer = setTimeout(() => {
-    void api.saveSettings(state.settings).catch((e: unknown) => {
-      console.warn('sync settings failed:', e);
-      toast(`Ustawienia nie zapisały się na serwerze: ${e instanceof Error ? e.message : 'błąd API'}`, 'err');
-    });
-  }, 400);
+  zlec('PATCH', '/settings', mapSettingsOut(patch), 400);
 }
 
 export function uid(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
-}
-
-/** Nadpisanie całego stanu (przywracanie backupu 1-klik). */
-export function replaceStore(next: Store): void {
-  state = {
-    sales: next.sales ?? [],
-    costs: next.costs ?? [],
-    settings: next.settings ?? state.settings,
-    contractors: next.contractors ?? [],
-  };
-  persist();
-  emit();
-  if (backend !== 'online') return;
-  void api.saveSettings(state.settings).catch((e) => console.warn('sync settings failed:', e));
 }

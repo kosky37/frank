@@ -56,48 +56,58 @@ public static class JpkV7Builder
         return sb.ToString();
     }
 
-    public static string ZbudujV7K(string rok, int kwartal, string miesiacOstatni,
-        List<WierszS> s, List<WierszZ> z, Podmiot p, Opcje? op = null)
+    public static string ZbudujV7K(string rok, int miesiac,
+        List<WierszS> s, List<WierszZ> z, Podmiot p,
+        (List<WierszS> S, List<WierszZ> Z)? kwartal = null, Opcje? op = null)
     {
         op ??= new Opcje();
-        var sum = Sumuj(s, z, op);
+        var konczyKwartal = miesiac % 3 == 0;
+        if (konczyKwartal && kwartal is null)
+            throw new ArgumentException("JPK_V7K za ostatni miesiąc kwartału wymaga danych całego kwartału.");
+        var ewidencja = Sumuj(s, z, op);
         var sb = new StringBuilder();
         sb.Append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
         sb.Append($"<JPK xmlns=\"{NsV7K}\">\n");
-        Naglowek(sb, "JPK_V7K (3)", "3", rok, $"<Miesiac>{NormalizujMiesiac(miesiacOstatni)}</Miesiac>", op.CelZlozenia, p.KodUrzedu);
+        Naglowek(sb, "JPK_V7K (3)", "3", rok, $"<Miesiac>{NormalizujMiesiac(miesiac.ToString(CultureInfo.InvariantCulture))}</Miesiac>", op.CelZlozenia, p.KodUrzedu);
         PodmiotXml(sb, p);
-        DeklaracjaVat7(sb, sum, true, kwartal, op);
-        Ewidencja(sb, s, z, sum.VatNalezny, sum.VatNaliczony);
+        if (konczyKwartal) DeklaracjaVat7(sb, Sumuj(kwartal!.Value.S, kwartal.Value.Z, op), true, miesiac / 3, op);
+        Ewidencja(sb, s, z, ewidencja.VatNalezny, ewidencja.VatNaliczony);
         sb.Append("</JPK>");
         return sb.ToString();
     }
 
+    public static decimal KwotaDoZaplaty(List<WierszS> s, List<WierszZ> z, Opcje op) => Sumuj(s, z, op).P51;
+
     private sealed record Sumy(
         decimal P10, decimal P11, decimal P13, decimal P15, decimal P16,
         decimal P17, decimal P18, decimal P19, decimal P20,
+        decimal P21, decimal P22, decimal P31,
         decimal P37, decimal P38, decimal P39, decimal P42, decimal P43,
         decimal P48, decimal P51, decimal P53, decimal P54, decimal P62,
         decimal VatNalezny, decimal VatNaliczony);
 
     private static Sumy Sumuj(List<WierszS> s, List<WierszZ> z, Opcje op)
     {
-        var p10 = R(s.Sum(x => x.K10)); var p11 = R(s.Sum(x => x.K11)); var p13 = R(s.Sum(x => x.K13));
-        var p15 = R(s.Sum(x => x.K15)); var p16 = R(s.Sum(x => x.K16));
-        var p17 = R(s.Sum(x => x.K17)); var p18 = R(s.Sum(x => x.K18));
-        var p19 = R(s.Sum(x => x.K19)); var p20 = R(s.Sum(x => x.K20));
+        var p10 = Zl(s.Sum(x => x.K10)); var p11 = Zl(s.Sum(x => x.K11)); var p13 = Zl(s.Sum(x => x.K13));
+        var p15 = Zl(s.Sum(x => x.K15)); var p16 = Zl(s.Sum(x => x.K16));
+        var p17 = Zl(s.Sum(x => x.K17)); var p18 = Zl(s.Sum(x => x.K18));
+        var p19 = Zl(s.Sum(x => x.K19)); var p20 = Zl(s.Sum(x => x.K20));
         // WDT/eksport/oo w deklaracji: P_21/P_22 (tu tylko z ewidencji K_21/K_22)
-        var p21 = R(s.Sum(x => x.K21)); var p22 = R(s.Sum(x => x.K22));
-        var p37 = R(p10 + p11 + p13 + p15 + p17 + p19 + p21 + p22);
-        var p38 = R(p16 + p18 + p20);
-        var p39 = R(op.NadwyzkaPoprzednia);
-        var p42 = R(z.Sum(x => x.Netto)); var p43 = R(z.Sum(x => x.Vat));
-        var p48 = R(p39 + p43);
-        var p51 = Math.Max(0, R(p38 - p48));
-        var p53 = Math.Max(0, R(p48 - p38));
-        var p54 = R(Math.Min(op.ZwrotNaRachunek, p53));
-        var p62 = R(p53 - p54);
-        return new Sumy(p10, p11, p13, p15, p16, p17, p18, p19, p20, p37, p38, p39, p42, p43,
-            p48, p51, p53, p54, p62, p38, p43);
+        var p21 = Zl(s.Sum(x => x.K21)); var p22 = Zl(s.Sum(x => x.K22));
+        var p31 = Zl(s.Sum(x => x.K31));
+        var p37 = p10 + p11 + p13 + p15 + p17 + p19 + p21 + p22 + p31;
+        var p38 = p16 + p18 + p20;
+        var p39 = Zl(op.NadwyzkaPoprzednia);
+        var p42 = Zl(z.Sum(x => x.Netto)); var p43 = Zl(z.Sum(x => x.Vat));
+        var p48 = p39 + p43;
+        var p51 = Math.Max(0, p38 - p48);
+        var p53 = Math.Max(0, p48 - p38);
+        var p54 = Math.Min(Zl(op.ZwrotNaRachunek), p53);
+        var p62 = p53 - p54;
+        var vatNalezny = R(s.Sum(x => x.K16 + x.K18 + x.K20));
+        var vatNaliczony = R(z.Sum(x => x.Vat));
+        return new Sumy(p10, p11, p13, p15, p16, p17, p18, p19, p20, p21, p22, p31, p37, p38, p39, p42, p43,
+            p48, p51, p53, p54, p62, vatNalezny, vatNaliczony);
     }
 
     private static void Naglowek(StringBuilder sb, string kod, string wariant, string rok,
@@ -163,17 +173,15 @@ public static class JpkV7Builder
         sb.Append($"      <WariantFormularzaDekl>{wariant}</WariantFormularzaDekl>\n");
         if (kwartalna) sb.Append($"      <Kwartal>{kwartal}</Kwartal>\n");
         sb.Append("    </Naglowek>\n    <PozycjeSzczegolowe>\n");
-        if (!kwartalna)
-        {
-            Pole(sb, "P_10", s.P10); Pole(sb, "P_11", s.P11); Pole(sb, "P_12", 0);
-            Pole(sb, "P_13", s.P13); Pole(sb, "P_14", 0);
-            Pole(sb, "P_15", s.P15); Pole(sb, "P_16", s.P16);
-            Pole(sb, "P_17", s.P17); Pole(sb, "P_18", s.P18);
-            Pole(sb, "P_19", s.P19); Pole(sb, "P_20", s.P20);
-            Pole(sb, "P_21", 0); Pole(sb, "P_22", 0);
-            for (var i = 23; i <= 32; i++) Pole(sb, $"P_{i}", 0);
-            Pole(sb, "P_33", 0); Pole(sb, "P_34", 0); Pole(sb, "P_35", 0); Pole(sb, "P_36", 0);
-        }
+        Pole(sb, "P_10", s.P10); Pole(sb, "P_11", s.P11); Pole(sb, "P_12", 0);
+        Pole(sb, "P_13", s.P13); Pole(sb, "P_14", 0);
+        Pole(sb, "P_15", s.P15); Pole(sb, "P_16", s.P16);
+        Pole(sb, "P_17", s.P17); Pole(sb, "P_18", s.P18);
+        Pole(sb, "P_19", s.P19); Pole(sb, "P_20", s.P20);
+        Pole(sb, "P_21", s.P21); Pole(sb, "P_22", s.P22);
+        for (var i = 23; i <= 30; i++) Pole(sb, $"P_{i}", 0);
+        Pole(sb, "P_31", s.P31); Pole(sb, "P_32", 0);
+        Pole(sb, "P_33", 0); Pole(sb, "P_34", 0); Pole(sb, "P_35", 0); Pole(sb, "P_36", 0);
         Pole(sb, "P_37", s.P37); Pole(sb, "P_38", s.P38); Pole(sb, "P_39", s.P39);
         Pole(sb, "P_40", 0); Pole(sb, "P_41", 0);
         Pole(sb, "P_42", s.P42); Pole(sb, "P_43", s.P43);
@@ -300,7 +308,7 @@ public static class JpkV7Builder
         return id != "" && WzorNrKsef.IsMatch(id) ? $"<NrKSeF>{E(id)}</NrKSeF>" : "<BFK>1</BFK>";
     }
 
-    // Pola deklaracji (TKwotaC): liczby całkowite w groszach.
+    // Pola deklaracji (TKwotaC): liczby całkowite w złotych.
     private static void Pole(StringBuilder sb, string nazwa, decimal v) =>
         sb.Append($"      <{nazwa}>{G(v)}</{nazwa}>\n");
 
@@ -310,10 +318,11 @@ public static class JpkV7Builder
 
     private static decimal R(decimal v) => Math.Round(v, 2, MidpointRounding.AwayFromZero);
 
+    private static decimal Zl(decimal v) => Math.Round(R(v), 0, MidpointRounding.AwayFromZero);
+
     private static string F(decimal v) => R(v).ToString("0.00", CultureInfo.InvariantCulture);
 
-    private static string G(decimal v) =>
-        Math.Round(R(v) * 100m, 0, MidpointRounding.AwayFromZero).ToString("0", CultureInfo.InvariantCulture);
+    private static string G(decimal v) => Zl(v).ToString("0", CultureInfo.InvariantCulture);
 
     private static string Cyfry(string? s) => new([.. (s ?? "").Where(char.IsDigit)]);
 

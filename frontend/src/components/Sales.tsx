@@ -3,8 +3,10 @@ import type { InvoiceItem, RodzajFaktury, SalesInvoice, TaxpayerSettings, TrybKs
 import { brakKursu, salesVat, salesVatPln } from '../../src-shared/tax/vat.js';
 import { addDaysISO, fmtMoney, formatDataPL, isValidNip, monthLabel, todayISO, vatLabel, VAT_OPTIONS } from '../lib/format.js';
 import { RYCZALT } from '../../src-shared/dictionaries.js';
-import { addSale, removeSale, updateSale, uid, useStore } from '../lib/store.js';
-import { api, ApiError, type ContractorFull } from '../lib/api.js';
+import { addSale, removeSale, updateSale, odswiezStore, uid, useStore } from '../lib/store.js';
+import { api, bladApi, type ContractorFull } from '../lib/api.js';
+import { odswiezWysylki } from '../lib/deklaracje.js';
+import { doWyslaniaKsef, maNumerKsef, useKsef, wKsef } from '../lib/ksef.js';
 import { fakturaHtml, type Sprzedawca } from '../lib/batchE.js';
 import { brakiArt106e, budujDowodBL, danePrzelewu, dniPoTerminie, sprzedazCsv, wczytajLogoUrl } from '../lib/quickwins.js';
 import { dzienPoprzedniRoboczy, pobierzKurs } from '../lib/nbp.js';
@@ -364,16 +366,23 @@ function InvoiceDrawer({
   const braki = inv.rodzaj === 'proforma' ? [] : brakiArt106e(inv, sprzedawca);
   const rachunek = inv.rachunekBankowy || settings.firmaRachunek;
   const fmt = (n: number): string => (obca ? `${n.toFixed(2)} ${inv.waluta}` : fmtMoney(n));
-  const doKsef = inv.status === 'wystawiona' && (inv.rodzaj ?? 'sprzedazy') !== 'proforma' && inv.rodzaj !== 'zaliczkowa';
+  const doKsef = doWyslaniaKsef(inv);
+  const { metoda } = useKsef();
 
   async function wyslijDoKsef(): Promise<void> {
+    if (!metoda) {
+      toast('Najpierw dodaj certyfikat albo token w e-Urząd → KSeF', 'err');
+      return;
+    }
+    if (!window.confirm(`Wysłać fakturę ${inv.numer} do KSeF? Tej operacji nie da się cofnąć.`)) return;
     setKsefBusy(true);
     try {
       const w = await api.ksef.wyslij(inv.id);
-      updateSale({ ...inv, status: 'w_ksef', ksefId: w.ksefNumber ?? w.fakturaRef ?? inv.ksefId });
       toast(w.ksefNumber ? `Wysłano do KSeF — nr ${w.ksefNumber}` : (w.info ?? 'Wysłano do KSeF'));
+      await Promise.all([odswiezStore(), odswiezWysylki()]);
     } catch (e) {
-      toast(e instanceof ApiError ? `KSeF (HTTP ${e.status}): ${e.message}` : `KSeF: ${e instanceof Error ? e.message : 'nieznany błąd'}`, 'err');
+      toast(`KSeF: ${bladApi(e)}`, 'err');
+      void Promise.all([odswiezStore(), odswiezWysylki()]).catch(() => undefined);
     } finally {
       setKsefBusy(false);
     }
@@ -389,7 +398,7 @@ function InvoiceDrawer({
       else if (w.pominieta) toast(`Pobrano FA(3); walidacja XSD pominięta: ${w.bledy.slice(0, 2).join('; ')}`, 'info');
       else toast(`FA(3) niezgodny z XSD: ${w.bledy.slice(0, 3).join('; ')}`, 'err');
     } catch (e) {
-      toast(e instanceof ApiError ? `Podgląd FA(3) (HTTP ${e.status}): ${e.message}` : `Podgląd FA(3): ${e instanceof Error ? e.message : 'błąd'}`, 'err');
+      toast(`Podgląd FA(3): ${bladApi(e)}`, 'err');
     } finally {
       setKsefBusy(false);
     }
@@ -432,7 +441,7 @@ function InvoiceDrawer({
             </>
           )}
           {doKsef && (
-            <button className="btn" disabled={ksefBusy} onClick={() => void wyslijDoKsef()} title="Wyślij jako FA(3) do KSeF (token w Ustawieniach → Integracje)">
+            <button className="btn" disabled={ksefBusy} onClick={() => void wyslijDoKsef()} title="Wyślij jako FA(3) do KSeF (logowanie: e-Urząd → KSeF)">
               <Icon name="upload" size={16} /> {ksefBusy ? 'Wysyłanie…' : 'Wyślij do KSeF'}
             </button>
           )}
@@ -444,7 +453,7 @@ function InvoiceDrawer({
                 toast(inv.zaplacona ? 'Cofnięto opłacenie' : `Faktura ${inv.numer} opłacona`);
               }}
             >
-              <Icon name={inv.zaplacona ? 'undo' : 'wallet'} size={15} /> {inv.zaplacona ? 'Cofnij opłacenie' : 'Opłacona'}
+              <Icon name={inv.zaplacona ? 'undo' : 'wallet'} size={15} /> {inv.zaplacona ? 'Cofnij opłacenie' : 'Oznacz opłaconą'}
             </button>
           )}
           <button className="btn secondary" onClick={() => drukuj()} title="W oknie drukowania wybierz „Zapisz jako PDF”">
@@ -469,7 +478,7 @@ function InvoiceDrawer({
               {
                 label: 'Usuń fakturę', icon: 'trash', danger: true, sep: true,
                 onClick: () => {
-                  const msg = inv.status === 'w_ksef'
+                  const msg = wKsef(inv)
                     ? `Faktura ${inv.numer} jest w KSeF — usunięcie z Franka NIE usuwa jej z KSeF. Usunąć lokalnie?`
                     : `Usunąć fakturę ${inv.numer}?`;
                   if (!window.confirm(msg)) return;
@@ -557,7 +566,7 @@ function InvoiceDrawer({
         <div>
           <div className="dl-title">KSeF</div>
           <dl className="dl">
-            <dt>Numer KSeF</dt><dd className="mono">{inv.ksefId ?? '—'}</dd>
+            <dt>Numer KSeF</dt><dd className="mono" style={{ overflowWrap: 'anywhere' }}>{maNumerKsef(inv) ? inv.ksefId : inv.status === 'w_ksef' ? <a href="#/deklaracje">w przetwarzaniu — sprawdź status</a> : '—'}</dd>
             <dt>Tryb</dt><dd>{inv.trybKsef ?? 'online'}</dd>
           </dl>
         </div>

@@ -13,9 +13,9 @@ namespace Frank.Api.Endpoints;
 public static class JpkEndpoints
 {
     public sealed record WyslijReq(
-        string? Miesiac = null, string? Kwartal = null,
-        string Srodowisko = "test",
+        string? Miesiac = null, bool Kwartalnie = false,
         int CelZlozenia = 1,
+        decimal NadwyzkaPoprzednia = 0,
         bool OsobaFizyczna = true,
         string? Imie = null, string? Nazwisko = null, string? DataUrodzenia = null,
         string? Telefon = null, string? KodUrzedu = null,
@@ -26,7 +26,7 @@ public static class JpkEndpoints
     {
         var g = app.MapGroup("/api/jpk");
 
-        g.MapGet("/podglad", async (string? miesiac, string? kwartal, AppDbContext db) =>
+        g.MapGet("/podglad", async (string? miesiac, bool? kwartalnie, decimal? nadwyzka, AppDbContext db) =>
         {
             try
             {
@@ -38,11 +38,12 @@ public static class JpkEndpoints
                 var imie0 = string.IsNullOrWhiteSpace(u0?.WlascicielImie) ? "IMIE" : u0!.WlascicielImie!.Trim();
                 var nazw0 = string.IsNullOrWhiteSpace(u0?.WlascicielNazwisko) ? "NAZWISKO" : u0!.WlascicielNazwisko!.Trim();
                 var dob0 = DateOnly.TryParse(u0?.WlascicielDataUrodzenia, out _) ? u0!.WlascicielDataUrodzenia! : "1900-01-01";
-                var (xml, formCode, schemaVer, pominiete, braki) = await ZbudujZDb(miesiac, kwartal, db,
+                var kw = kwartalnie ?? false;
+                var (xml, formCode, schemaVer, pominiete, braki, kwota) = await ZbudujZDb(miesiac, kw, db,
                     new OsobaDane(true, imie0, nazw0, dob0, null,
-                        string.IsNullOrWhiteSpace(u0?.KodUrzedu) ? "0000" : u0.KodUrzedu, 1, "P_540"),
+                        string.IsNullOrWhiteSpace(u0?.KodUrzedu) ? "0000" : u0.KodUrzedu, 1, "P_540", nadwyzka ?? 0),
                     lagodny: true);
-                var wal = JpkV7Builder.Waliduj(xml, kwartal is not null, SchemasDir());
+                var wal = JpkV7Builder.Waliduj(xml, kw, SchemasDir());
                 return Results.Ok(new
                 {
                     formCode,
@@ -51,6 +52,7 @@ public static class JpkEndpoints
                     walidacja = new { ok = wal.Ok, bledy = wal.Bledy, pominieta = wal.Pominieta },
                     pominiete,
                     braki,
+                    kwota,
                     uwaga = braki.Count == 0
                         ? "Podgląd z danymi z Ustawień — komplet do wysyłki."
                         : "Podgląd roboczy: część pól to placeholdery — uzupełnij braki przed wysyłką.",
@@ -64,9 +66,14 @@ public static class JpkEndpoints
 
         g.MapPost("/wyslij", async (WyslijReq req, AppDbContext db, JpkGateway gateway, CancellationToken ct) =>
         {
-            var sr = req.Srodowisko == "prod" ? "prod" : "test";
             if (req.CelZlozenia is not (1 or 2))
                 return Results.BadRequest(new { code = "ZLE_DANE", message = "Cel złożenia: 1 (złożenie) albo 2 (korekta)." });
+            var formularz = req.Kwartalnie ? "JPK_V7K" : "JPK_V7M";
+            var wczesniejsze = await db.Wysylki.AsNoTracking()
+                .Where(w => w.Typ == "jpk" && w.Okres == req.Miesiac && (w.Status == "przyjeta" || w.Status == "wyslana"))
+                .ToListAsync(ct);
+            if (req.CelZlozenia == 1 && wczesniejsze.Count > 0)
+                return Results.Json(new { code = "JUZ_WYSLANA", message = "JPK za ten okres jest już wysłany. Jeśli chcesz go poprawić, wybierz cel „Korekta”." }, statusCode: 409);
             // Dane z formularza wysyłki wygrywają; puste pola uzupełniamy danymi
             // właściciela z Ustawień (żeby nie przepisywać przy każdej wysyłce).
             var uSet = await db.Settings.FindAsync(1);
@@ -88,90 +95,82 @@ public static class JpkEndpoints
             {
                 return Results.BadRequest(new { code = "ZLE_DANE", message = e.Message });
             }
-            string xml, formCode, schemaVer; List<string> pominiete;
+            string xml, formCode, schemaVer; List<string> pominiete; decimal? kwota;
             try
             {
-                (xml, formCode, schemaVer, pominiete, _) = await ZbudujZDb(req.Miesiac, req.Kwartal, db,
+                (xml, formCode, schemaVer, pominiete, _, kwota) = await ZbudujZDb(req.Miesiac, req.Kwartalnie, db,
                     new OsobaDane(req.OsobaFizyczna, imie, nazwisko, dob,
-                        telefon, kodUrzedu, req.CelZlozenia, req.ZwrotTryb));
+                        telefon, kodUrzedu, req.CelZlozenia, req.ZwrotTryb, req.NadwyzkaPoprzednia));
             }
             catch (ArgumentException e)
             {
                 return Results.BadRequest(new { code = "ZLE_DANE", message = e.Message });
             }
-            var wal = JpkV7Builder.Waliduj(xml, req.Kwartal is not null, SchemasDir());
+            var wal = JpkV7Builder.Waliduj(xml, req.Kwartalnie, SchemasDir());
             if (!wal.Ok && !wal.Pominieta)
                 return Results.BadRequest(new { code = "XSD", message = "JPK niezgodny ze schematem MF.", bledy = wal.Bledy });
+            var wpis = new Wysylka
+            {
+                Typ = "jpk", Formularz = formularz, Okres = req.Miesiac!, CelZlozenia = req.CelZlozenia,
+                Kwota = kwota, Xml = xml, Opis = "Dokument przekazany do MF — trwa przetwarzanie.",
+            };
             try
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeout.CancelAfter(TimeSpan.FromMinutes(6));
-                var wynik = await gateway.Wyslij(sr, xml, formCode, schemaVer, auth, timeout.Token);
+                var wynik = await gateway.Wyslij("prod", xml, formCode, schemaVer, auth, async referencja =>
+                {
+                    wpis.NumerReferencyjny = referencja;
+                    wpis.DataWyslania = WysylkiEndpoints.Teraz();
+                    db.Wysylki.Add(wpis);
+                    await db.SaveChangesAsync(CancellationToken.None);
+                }, timeout.Token);
+                WysylkiEndpoints.Zastosuj(wpis, wynik.KodStatusu, wynik.Opis, wynik.Upo);
+                await db.SaveChangesAsync(CancellationToken.None);
                 return Results.Ok(new
                 {
+                    id = wpis.Id,
                     referenceNumber = wynik.ReferenceNumber,
                     kod = wynik.KodStatusu,
                     opis = wynik.Opis,
+                    status = wpis.Status,
                     upo = wynik.Upo,
-                    srodowisko = sr,
                     pominiete,
                 });
             }
-            catch (JpkException e)
+            catch (Exception e) when (e is JpkException or HttpRequestException)
             {
                 return Results.Json(new { code = "JPK_BLAD", message = e.Message }, statusCode: 502);
             }
             catch (OperationCanceledException)
             {
-                return Results.Json(new { code = "TIMEOUT", message = "Przekroczono czas — sprawdź status później (GET /api/jpk/status)." }, statusCode: 504);
+                return Results.Json(new { code = "TIMEOUT", message = "Bramka MF nie odpowiedziała na czas — JPK nie został przekazany. Spróbuj ponownie." }, statusCode: 504);
             }
-        });
-
-        g.MapGet("/status/{referenceNumber}", async (string referenceNumber, string? srodowisko,
-            IHttpClientFactory http, CancellationToken ct) =>
-        {
-            var sr = srodowisko == "prod" ? "prod" : "test";
-            using var c = http.CreateClient("edokumenty");
-            c.BaseAddress = new Uri(JpkGateway.BaseUrl(sr));
-            c.Timeout = TimeSpan.FromSeconds(30);
-            using var res = await c.GetAsync($"/api/Storage/Status/{referenceNumber}", ct);
-            var text = await res.Content.ReadAsStringAsync(ct);
-            if (!res.IsSuccessStatusCode)
-                return Results.Json(new { code = "JPK_BLAD", message = $"Status HTTP {(int)res.StatusCode}: {text[..Math.Min(300, text.Length)]}" }, statusCode: 502);
-            return Results.Content(text, "application/json");
         });
     }
 
     private sealed record OsobaDane(bool OsobaFizyczna, string? Imie, string? Nazwisko,
-        string? DataUrodzenia, string? Telefon, string? KodUrzedu, int Cel, string ZwrotTryb);
+        string? DataUrodzenia, string? Telefon, string? KodUrzedu, int Cel, string ZwrotTryb, decimal Nadwyzka = 0);
 
     private static string SchemasDir() =>
         Path.Combine(AppContext.BaseDirectory, "Schemas") is var a && Directory.Exists(a)
             ? a : Path.Combine(Directory.GetCurrentDirectory(), "Schemas");
 
-    private static async Task<(string Xml, string FormCode, string SchemaVer, List<string> Pominiete, List<string> Braki)> ZbudujZDb(
-        string? miesiac, string? kwartal, AppDbContext db, OsobaDane? osoba, bool lagodny = false)
+    private static async Task<(string Xml, string FormCode, string SchemaVer, List<string> Pominiete, List<string> Braki, decimal? Kwota)> ZbudujZDb(
+        string? miesiac, bool kwartalnie, AppDbContext db, OsobaDane? osoba, bool lagodny = false)
     {
         var u = await db.Settings.FindAsync(1) ?? new TaxpayerSettings();
         var sales = await db.SalesInvoices.ToListAsync();
         var costs = await db.CostInvoices.ToListAsync();
         bool wOkresie(string data, List<string> msc) => data.Length >= 7 && msc.Contains(data[..7]);
 
-        List<string> miesiace;
-        bool isKwartal = kwartal is not null;
-        if (isKwartal)
-        {
-            var m = System.Text.RegularExpressions.Regex.Match(kwartal!, @"^(\d{4})-Q([1-4])$");
-            if (!m.Success) throw new ArgumentException("Kwartał RRRR-Q1..Q4 (np. 2026-Q1).");
-            var rok = m.Groups[1].Value; var q = int.Parse(m.Groups[2].Value);
-            miesiace = Enumerable.Range((q - 1) * 3 + 1, 3).Select(mm => $"{rok}-{mm:D2}").ToList();
-        }
-        else
-        {
-            if (!System.Text.RegularExpressions.Regex.IsMatch(miesiac ?? "", @"^\d{4}-\d{2}$"))
-                throw new ArgumentException("Miesiąc RRRR-MM.");
-            miesiace = [miesiac!];
-        }
+        if (!System.Text.RegularExpressions.Regex.IsMatch(miesiac ?? "", @"^\d{4}-(0[1-9]|1[0-2])$"))
+            throw new ArgumentException("Miesiąc RRRR-MM.");
+        var numerMiesiaca = int.Parse(miesiac![5..7]);
+        var konczyKwartal = kwartalnie && numerMiesiaca % 3 == 0;
+        var miesiace = konczyKwartal
+            ? Enumerable.Range(numerMiesiaca - 2, 3).Select(m => $"{miesiac[..4]}-{m:D2}").ToList()
+            : [miesiac];
 
         var sprz = sales.Where(s => wOkresie(s.DataSprzedazy, miesiace)
                 && !string.Equals(s.Status, "robocza", StringComparison.OrdinalIgnoreCase)
@@ -183,14 +182,13 @@ public static class JpkEndpoints
         foreach (var c in costs.Where(c => wOkresie(c.DataKsiegowania, miesiace)))
         {
             if (new string([.. (c.NipWystawcy ?? "").Where(char.IsDigit)]).Length != 10)
-                pominiete.Add($"{c.Numer} (brak NIP dostawcy — paragon bez NIP poza JPK)");
+                { if (c.DataKsiegowania[..7] == miesiac) pominiete.Add($"{c.Numer} (brak NIP dostawcy — paragon bez NIP poza JPK)"); }
             else
                 zakupOk.Add(c);
         }
 
-        var wierszeS = sprz.Select(s =>
+        JpkV7Builder.WierszS WierszSprzedazy(SalesInvoice s)
         {
-            var k = new decimal[8]; // k10,k11,k13,k15,k16,k17,k18,k19,k20 → indeksy niżej
             decimal k10 = 0, k11 = 0, k13 = 0, k15 = 0, k16 = 0, k17 = 0, k18 = 0, k19 = 0, k20 = 0, k31 = 0;
             var kurs = VatCalc.Kurs(s);
             foreach (var p in DtoMapper.ReadItems(s.PozycjeJson))
@@ -215,14 +213,17 @@ public static class JpkEndpoints
                 s.DataWystawienia, string.IsNullOrWhiteSpace(s.DataSprzedazy) ? null : s.DataSprzedazy,
                 string.IsNullOrWhiteSpace(s.KsefId) ? null : s.KsefId,
                 k10, k11, k13, k15, k16, k17, k18, k19, k20, 0, 0, k31);
-        }).ToList();
+        }
 
-        var wierszeZ = zakupOk.Select(c => new JpkV7Builder.WierszZ(
+        JpkV7Builder.WierszZ WierszZakupu(CostInvoice c) => new(
             c.NipWystawcy ?? "", c.Wystawca ?? "", c.Numer, c.DataZakupu,
             // Kolumna KsefId (odbiór KSeF) wygrywa; fallback: numer w opisie
             // ("Import z KSeF (nr)") dla wpisów sprzed tej kolumny.
             string.IsNullOrWhiteSpace(c.KsefId) ? WytnijKsef(c.Opis) : c.KsefId,
-            c.Netto, VatCalc.DeductibleVat(c, u.Vatowiec))).ToList();
+            c.Netto, VatCalc.DeductibleVat(c, u.Vatowiec));
+
+        var wierszeS = sprz.Where(s => wOkresie(s.DataSprzedazy, [miesiac])).Select(WierszSprzedazy).ToList();
+        var wierszeZ = zakupOk.Where(c => wOkresie(c.DataKsiegowania, [miesiac])).Select(WierszZakupu).ToList();
 
         var email = (u.FirmaEmail ?? "").Trim();
         var braki = new List<string>();
@@ -257,17 +258,18 @@ public static class JpkEndpoints
             DateOnly.TryParse(osoba?.DataUrodzenia, out _) ? osoba!.DataUrodzenia : "1900-01-01",
             string.IsNullOrWhiteSpace(osoba?.Telefon) ? u.FirmaTelefon : osoba!.Telefon,
             kodUrzedu);
-        var op = new JpkV7Builder.Opcje(osoba?.Cel ?? 1, 0, 0,
+        var op = new JpkV7Builder.Opcje(osoba?.Cel ?? 1, Math.Max(0, osoba?.Nadwyzka ?? 0), 0,
             osoba?.ZwrotTryb is "P_55" or "P_56" or "P_560" or "P_58" ? osoba.ZwrotTryb : "P_540");
 
-        if (!isKwartal)
-        {
-            return (JpkV7Builder.ZbudujV7M(miesiace[0][..4], miesiace[0][5..7], wierszeS, wierszeZ, podmiot, op),
-                "JPK_V7M (3)", "1-0E", pominiete, braki);
-        }
-        var qr = int.Parse(kwartal![6..]);
-        return (JpkV7Builder.ZbudujV7K(miesiace[0][..4], qr, miesiace[2][5..7], wierszeS, wierszeZ, podmiot, op),
-            "JPK_V7K (3)", "1-0E", pominiete, braki);
+        if (!kwartalnie)
+            return (JpkV7Builder.ZbudujV7M(miesiac[..4], miesiac[5..7], wierszeS, wierszeZ, podmiot, op),
+                "JPK_V7M (3)", "1-0E", pominiete, braki, JpkV7Builder.KwotaDoZaplaty(wierszeS, wierszeZ, op));
+        (List<JpkV7Builder.WierszS> S, List<JpkV7Builder.WierszZ> Z)? kwartal = konczyKwartal
+            ? (sprz.Select(WierszSprzedazy).ToList(), zakupOk.Select(WierszZakupu).ToList())
+            : null;
+        return (JpkV7Builder.ZbudujV7K(miesiac[..4], numerMiesiaca, wierszeS, wierszeZ, podmiot, kwartal, op),
+            "JPK_V7K (3)", "1-0E", pominiete, braki,
+            kwartal is { } q ? JpkV7Builder.KwotaDoZaplaty(q.S, q.Z, op) : null);
     }
 
     public static string? WytnijKsef(string opis)

@@ -3,8 +3,9 @@ import { buildIcs } from '../lib/batchE.js';
 import { terminyCsv } from '../lib/quickwins.js';
 import { addDaysISO, fmtMoney, formatDataPL, todayISO } from '../lib/format.js';
 import { dostepneLata, ustawRok, useRok, useStore } from '../lib/store.js';
+import { StawkiNieogloszone } from './StawkiNieogloszone.js';
 import { przelewTekst, przelewZobowiazania, useRozliczenie, useZobowiazania, type ZobowiazanieUI } from '../lib/rozliczenie.js';
-import { MIESIACE, przelaczTermin, terminyRoku, useOdhaczone, type Termin } from '../lib/terminy.js';
+import { MIESIACE, oznaczTerminy, przelaczTermin, terminyRoku, useOdhaczone, type Termin } from '../lib/terminy.js';
 import { dniPoTerminie } from '../lib/quickwins.js';
 import { zobowiazaniaRoku } from '../../src-shared/tax/rok.js';
 import { Empty, Icon, kopiuj, Menu, Pills, toast, type IconName } from './ui.js';
@@ -69,7 +70,7 @@ export function ZobowiazanieRow({ z, done }: { z: ZobowiazanieUI; done: boolean 
           }}
         >
           <Icon name={done ? 'undo' : 'check'} size={15} />
-          {done ? 'Cofnij' : 'Zapłacone'}
+          {done ? 'Cofnij' : 'Oznacz zapłacone'}
         </button>
       </div>
     </div>
@@ -115,7 +116,8 @@ export function TerminyPage(): JSX.Element {
   }), [rok, settings, kwoty]);
   const zobUI = useZobowiazania().filter((z) => z.termin.startsWith(`${rok}-`) || z.okres.startsWith(`${rok}-`));
   const doZaplaty = zobUI.filter((z) => z.kwota > 0 && !odh[z.id]);
-  const sumaZalegle = doZaplaty.filter((z) => z.terminRoboczy < dzis).reduce((a, z) => a + z.kwota, 0);
+  const zalegle = doZaplaty.filter((z) => z.terminRoboczy < dzis);
+  const sumaZalegle = zalegle.reduce((a, z) => a + z.kwota, 0);
   const zaplacone = zobUI.filter((z) => odh[z.id]).reduce((a, z) => a + z.kwota, 0);
 
   const miesiaceKal = useMemo(() => {
@@ -160,6 +162,8 @@ export function TerminyPage(): JSX.Element {
         </div>
       </div>
 
+      <StawkiNieogloszone rok={rok} settings={settings} />
+
       <div className="kpi-grid">
         <div className={`kpi-card ${sumaZalegle > 0 ? 'red' : 'green'}`}>
           <div className="kpi-label">Zaległe (nieodhaczone)</div>
@@ -193,6 +197,18 @@ export function TerminyPage(): JSX.Element {
               <h3>Płatności {rok}</h3>
               <p>Każda kwota wynika z dokumentów w danym okresie. Dane do przelewu kopiujesz ikoną obok kwoty.</p>
             </div>
+            {zalegle.length > 1 && (
+              <button
+                className="btn secondary small"
+                onClick={() => {
+                  if (!window.confirm(`Oznaczyć jako zapłacone wszystkie płatności z minionym terminem (${zalegle.length}, razem ${fmtMoney(sumaZalegle)})?`)) return;
+                  oznaczTerminy(zalegle.map((z) => z.id), true);
+                  toast(`Oznaczono jako zapłacone: ${zalegle.length}`);
+                }}
+              >
+                <Icon name="check" size={15} /> Oznacz zaległe jako zapłacone
+              </button>
+            )}
           </div>
           {zobUI.length === 0 ? (
             <Empty icon="calendar" title="Brak okresów do rozliczenia" hint={`Rok ${rok} nie ma jeszcze miesięcy do rozliczenia.`} />

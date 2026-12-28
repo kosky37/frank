@@ -1,34 +1,18 @@
 // Majątek: rejestr środków trwałych (amortyzacja) + kalkulator limitu auta 2026 +
-// ewidencja przebiegu (pojazd 100%). Dane lokalne (localStorage), eksport CSV.
+// ewidencja przebiegu (pojazd 100%), eksport CSV.
 import { useMemo, useState, type JSX } from 'react';
 import { ewidencjaCsv, limitAuta, odpisZaRok, sumaKm, type NapedAuta, type SrodekTrwaly, type WpisPrzebiegu } from '../lib/majatek.js';
 import type { SrodekDoJpk } from '../../src-shared/tax/integrations.js';
 import { fmtMoney, todayISO } from '../lib/format.js';
+import { useMagazyn, zapiszMagazyn } from '../lib/magazyn.js';
+import { pobierzPlik } from '../lib/http.js';
 import { uid } from '../lib/store.js';
 
-const KEY_SRODKI = 'frank-srodki-trwale';
-const KEY_KM = 'frank-przebieg';
+const BRAK_SRODKOW: SrodekTrwaly[] = [];
+const BRAK_WPISOW: WpisPrzebiegu[] = [];
 
-function wczytaj<T>(key: string): T[] {
-  try {
-    const raw = localStorage.getItem(key);
-    if (raw) return JSON.parse(raw) as T[];
-  } catch { /* ignore */ }
-  return [];
-}
-
-function zapisz(key: string, v: unknown): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(v));
-  } catch { /* ignore */ }
-}
-
-function download(name: string, text: string): void {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+export function useSrodkiTrwale(): SrodekTrwaly[] {
+  return useMagazyn('frank-srodki-trwale', BRAK_SRODKOW);
 }
 
 export function srodkiDoJpk(srodki: SrodekTrwaly[], rok: number): SrodekDoJpk[] {
@@ -39,8 +23,8 @@ export function srodkiDoJpk(srodki: SrodekTrwaly[], rok: number): SrodekDoJpk[] 
 }
 
 export function Majatek(): JSX.Element {
-  const [srodki, setSrodki] = useState<SrodekTrwaly[]>(() => wczytaj<SrodekTrwaly>(KEY_SRODKI));
-  const [wpisy, setWpisy] = useState<WpisPrzebiegu[]>(() => wczytaj<WpisPrzebiegu>(KEY_KM));
+  const srodki = useSrodkiTrwale();
+  const wpisy = useMagazyn('frank-przebieg', BRAK_WPISOW);
   const [rok, setRok] = useState(new Date().getFullYear());
   // formularz środka
   const [nazwa, setNazwa] = useState('');
@@ -67,8 +51,7 @@ export function Majatek(): JSX.Element {
       id: uid('st'), nazwa: nazwa.trim(), wartosc: w,
       dataNabycia: todayISO(), metoda, stawkaRoczna: metoda === 'liniowa' ? Number(stawka) || 20 : undefined,
     }];
-    setSrodki(next);
-    zapisz(KEY_SRODKI, next);
+    zapiszMagazyn('frank-srodki-trwale', next);
     setNazwa('');
     setWartosc('');
   }
@@ -77,8 +60,7 @@ export function Majatek(): JSX.Element {
     const k = Number(km) || 0;
     if (!trasa.trim() || !(k > 0)) return;
     const next = [...wpisy, { id: uid('km'), data: todayISO(), trasa: trasa.trim(), km: k, cel: cel.trim() || 'służbowo' }];
-    setWpisy(next);
-    zapisz(KEY_KM, next);
+    zapiszMagazyn('frank-przebieg', next);
     setTrasa('');
     setKm('');
   }
@@ -101,7 +83,7 @@ export function Majatek(): JSX.Element {
                     <td>{s.metoda === 'jednorazowa' ? 'jednorazowa' : `liniowa ${s.stawkaRoczna}%`}</td>
                     <td className="num"><b>{fmtMoney(r.odpis)}</b></td>
                     <td className="num">{fmtMoney(r.wartoscNetto)}</td>
-                    <td><button className="btn ghost small" onClick={() => { const next = srodki.filter((x) => x.id !== s.id); setSrodki(next); zapisz(KEY_SRODKI, next); }}>✕</button></td>
+                    <td><button className="btn ghost small" aria-label={`Usuń ${s.nazwa}`} onClick={() => { if (window.confirm(`Usunąć środek trwały ${s.nazwa}?`)) zapiszMagazyn('frank-srodki-trwale', srodki.filter((x) => x.id !== s.id)); }}>✕</button></td>
                   </tr>
                 ))}
               </tbody>
@@ -130,7 +112,7 @@ export function Majatek(): JSX.Element {
       </div>
 
       <div className="card">
-        <h3>Limit auta 2026 (kalkulator)</h3>
+        <h3>Limit auta (kalkulator)</h3>
         <div className="row">
           <div>
             <label className="muted">Napęd</label>
@@ -160,7 +142,7 @@ export function Majatek(): JSX.Element {
           <div><label className="muted">Cel</label><input value={cel} onChange={(e) => setCel(e.target.value)} placeholder="klient" /></div>
           <div style={{ alignSelf: 'end', display: 'flex', gap: 8 }}>
             <button className="btn small" onClick={dodajWpis}>Dodaj wpis</button>
-            <button className="btn secondary small" disabled={wpisy.length === 0} onClick={() => download(`ewidencja-przebiegu-${rok}.csv`, ewidencjaCsv(wpisy))}>
+            <button className="btn secondary small" disabled={wpisy.length === 0} onClick={() => pobierzPlik(`ewidencja-przebiegu-${rok}.csv`, ewidencjaCsv(wpisy), 'text/csv;charset=utf-8')}>
               Eksport CSV
             </button>
           </div>

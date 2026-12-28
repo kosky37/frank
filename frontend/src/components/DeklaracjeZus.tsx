@@ -2,47 +2,21 @@ import { useEffect, useMemo, useState, type JSX } from 'react';
 import { aggregateMonth } from '../../src-shared/tax/pit.js';
 import type { CostInvoice, SalesInvoice, TaxpayerSettings } from '../../src-shared/tax/types.js';
 import { zusKodTytulu, zusMiesieczny } from '../../src-shared/tax/zus.js';
+import { round2 } from '../../src-shared/tax/vat.js';
 import { useStore } from '../lib/store.js';
-import { api, ApiError, type ZusPropozycja } from '../lib/api.js';
+import { api, bladApi, type ZusPropozycja } from '../lib/api.js';
+import { odswiezWysylki, useWysylki, wybierzWpis } from '../lib/deklaracje.js';
+import { pobierzPlik as download } from '../lib/http.js';
+import { useMagazyn, zapiszMagazyn } from '../lib/magazyn.js';
 import { fmtMoney, monthLabel, todayISO } from '../lib/format.js';
 import { rozliczenieRoku, type MiesiacRoku } from '../../src-shared/tax/rok.js';
+import { StawkiNieogloszone } from './StawkiNieogloszone.js';
 import { Badge } from './ui.js';
 
-const KEY = 'frank-dra-status';
-const KEY_KOREKTA = 'frank-korekta-dra';
+type Korekty = Record<string, { spoleczne: number; zdrowotna: number; fp: number }>;
+const BRAK_KOREKT: Korekty = {};
 
-function wczytajStatus(): Record<string, string> {
-  try {
-    return JSON.parse(localStorage.getItem(KEY) ?? '{}') as Record<string, string>;
-  } catch {
-    return {};
-  }
-}
-
-function wczytajKorekty(): Record<string, { spoleczne: number; zdrowotna: number; fp: number }> {
-  try {
-    return JSON.parse(localStorage.getItem(KEY_KOREKTA) ?? '{}') as Record<
-      string, { spoleczne: number; zdrowotna: number; fp: number }
-    >;
-  } catch {
-    return {};
-  }
-}
-
-function download(name: string, text: string): void {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([text], { type: 'text/xml;charset=utf-8' }));
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-}
-
-function bladApi(e: unknown): string {
-  if (e instanceof ApiError) return `HTTP ${e.status}: ${e.message}`;
-  return e instanceof Error ? e.message : 'Nieznany błąd';
-}
-
-/** Deklaracje ZUS: miesięczne DRA z eksportem KEDU 5.6 do Płatnika/ePłatnika. */
+/** Deklaracje ZUS: miesięczne DRA z eksportem KEDU 5.7 do Płatnika/ePłatnika. */
 export function DeklaracjeZus({
   miesiace,
   sales,
@@ -54,9 +28,8 @@ export function DeklaracjeZus({
   costs: CostInvoice[];
   settings: TaxpayerSettings;
 }): JSX.Element {
-  const [statusy, setStatusy] = useState<Record<string, string>>(wczytajStatus);
-  const [korekty, setKorekty] = useState(wczytajKorekty);
-  const [info, setInfo] = useState('');
+  const wysylki = useWysylki();
+  const korekty = useMagazyn('frank-korekta-dra', BRAK_KOREKT);
   const [eksportMiesiac, setEksportMiesiac] = useState<string | null>(null);
 
   const wiersze = useMemo(() => {
@@ -83,33 +56,13 @@ export function DeklaracjeZus({
       ...korekty,
       [m]: { spoleczne: w.zus.spoleczne, zdrowotna: w.zus.zdrowotna, fp: w.zus.fp, [pole]: wartosc },
     };
-    setKorekty(next);
-    try {
-      localStorage.setItem(KEY_KOREKTA, JSON.stringify(next));
-    } catch {
-      /* ignore */
-    }
+    zapiszMagazyn('frank-korekta-dra', next);
   }
 
   function resetKorekty(m: string): void {
     const next = { ...korekty };
     delete next[m];
-    setKorekty(next);
-    try {
-      localStorage.setItem(KEY_KOREKTA, JSON.stringify(next));
-    } catch {
-      /* ignore */
-    }
-  }
-
-  function oznacz(m: string, status: string): void {
-    const next = { ...statusy, [m]: status };
-    setStatusy(next);
-    try {
-      localStorage.setItem(KEY, JSON.stringify(next));
-    } catch {
-      /* ignore */
-    }
+    zapiszMagazyn('frank-korekta-dra', next);
   }
 
   return (
@@ -117,10 +70,11 @@ export function DeklaracjeZus({
       <h3>Deklaracje ZUS (DRA)</h3>
       <p className="muted">
         Termin: do 20. następnego miesiąca, jednym przelewem na NRS. ZUS nie udostępnia API
-        do wysyłki — aplikacja generuje plik <b>KEDU 5.6</b>, który importujesz w Płatniku
+        do wysyłki — aplikacja generuje plik <b>KEDU 5.7</b>, który importujesz w Płatniku
         (Dokumenty wprowadzone → Importuj dokumenty) albo w ePłatniku (Import KEDU),
         tam podpisujesz Profilem Zaufanym i wysyłasz.
       </p>
+      {[...new Set(miesiace.map((m) => Number(m.slice(0, 4))))].map((rok) => <StawkiNieogloszone key={rok} rok={rok} settings={settings} />)}
       <div className="table-wrap">
         <table>
           <thead>
@@ -131,7 +85,7 @@ export function DeklaracjeZus({
           </thead>
           <tbody>
             {wiersze.map((w) => {
-              const st = statusy[w.miesiac] ?? 'robocza';
+              const wpis = wybierzWpis(wysylki, 'zus', w.miesiac);
               const wakacje = settings.wakacjeSkladkoweMiesiac === w.miesiac;
               const num = (v: number, pole: 'spoleczne' | 'zdrowotna' | 'fp'): JSX.Element => (
                 <input
@@ -150,9 +104,14 @@ export function DeklaracjeZus({
                   <td className="num">{num(w.zus.spoleczne, 'spoleczne')}</td>
                   <td className="num">{num(w.zus.zdrowotna, 'zdrowotna')}</td>
                   <td className="num">{num(w.zus.fp, 'fp')}</td>
-                  <td className="num"><b>{fmtMoney(w.zus.razem)}</b></td>
+                  <td className="num">
+                    <b>{fmtMoney(w.zus.razem)}</b>
+                    {'zdrowotnaRoczna' in w.zus && !w.poKorekcie && w.zus.zdrowotnaRoczna > 0 && (
+                      <span className="sub">w tym roczna dopłata zdrowotnej {fmtMoney(w.zus.zdrowotnaRoczna)}</span>
+                    )}
+                  </td>
                   <td>
-                    {st.startsWith('wyslana') || st.startsWith('zaimportowana') ? <Badge tone="green">{st}</Badge> : <Badge>{st}</Badge>}
+                    {!wpis ? <Badge>do przygotowania</Badge> : wpis.status === 'przygotowana' ? <Badge tone="amber">plik pobrany</Badge> : <Badge tone="green">wysłana</Badge>}
                   </td>
                   <td style={{ whiteSpace: 'nowrap' }}>
                     {w.poKorekcie && (
@@ -162,9 +121,9 @@ export function DeklaracjeZus({
                     )}{' '}
                     <button
                       className="btn ghost small"
-                      onClick={() => { setEksportMiesiac(w.miesiac); setInfo(''); }}
+                      onClick={() => setEksportMiesiac(w.miesiac)}
                     >
-                      KEDU
+                      Przygotuj plik
                     </button>
                   </td>
                 </tr>
@@ -179,10 +138,11 @@ export function DeklaracjeZus({
           settings={settings}
           korekta={korekty[eksportMiesiac] ?? null}
           onZamknij={() => setEksportMiesiac(null)}
-          onOznacz={(s) => oznacz(eksportMiesiac, s)}
         />
       )}
-      {info && <p className="muted" style={{ marginTop: 8 }}>{info}</p>}
+      <p className="muted" style={{ marginBottom: 0 }}>
+        Po wysłaniu w ePłatniku oznacz deklarację jako wysłaną w zakładce <a href="#/deklaracje">Deklaracje</a>.
+      </p>
     </div>
   );
 }
@@ -197,18 +157,19 @@ function PoleNum({ label, value, onChange }: { label: string; value: number; onC
 }
 
 /** Panel eksportu KEDU dla miesiąca: propozycja z backendu → edycja → pobranie pliku. */
-function KeduEksport({ miesiac, settings, korekta, onZamknij, onOznacz }: {
+function KeduEksport({ miesiac, settings, korekta, onZamknij }: {
   miesiac: string;
   settings: TaxpayerSettings;
   korekta: { spoleczne: number; zdrowotna: number; fp: number } | null;
   onZamknij: () => void;
-  onOznacz: (s: string) => void;
 }): JSX.Element {
   const [prop, setProp] = useState<ZusPropozycja | null>(null);
   const [laduje, setLaduje] = useState(true);
   const [blad, setBlad] = useState('');
-  const [imie, setImie] = useState('');
-  const [nazwisko, setNazwisko] = useState('');
+  const [imie, setImie] = useState(settings.wlascicielImie ?? '');
+  const [nazwisko, setNazwisko] = useState(settings.wlascicielNazwisko ?? '');
+  const [pesel, setPesel] = useState('');
+  const [chorobowePlatne, setChorobowePlatne] = useState(false);
   const [info, setInfo] = useState('');
 
   useEffect(() => {
@@ -220,7 +181,7 @@ function KeduEksport({ miesiac, settings, korekta, onZamknij, onOznacz }: {
         if (!aktywny) return;
         // lokalna korekta z tabeli (zdrowotna/FP) ma pierwszeństwo nad propozycją
         if (korekta) {
-          p = { ...p, zdrowotna: korekta.zdrowotna, fp: korekta.fp };
+          p = { ...p, zdrowotna: korekta.zdrowotna, fp: p.wakacje ? 0 : korekta.fp };
         }
         setProp({ ...p });
         setLaduje(false);
@@ -254,14 +215,17 @@ function KeduEksport({ miesiac, settings, korekta, onZamknij, onOznacz }: {
         kodTytulu: prop.kodTytulu,
         imie: imie || undefined,
         nazwisko: nazwisko || undefined,
+        pesel: pesel.trim() || undefined,
         dochodPoprzedniMiesiac: prop.dochodPoprzedniMiesiac,
         przychodYtd: prop.przychodYtd,
+        roczne: prop.roczne ?? undefined,
+        chorobowePlatne: prop.wakacje && chorobowePlatne,
       });
-      download(`KEDU-DRA-${miesiac}.xml`, r.xml);
-      onOznacz('kedu pobrane (do importu w Płatniku)');
+      download(`KEDU-DRA${prop.wakacje ? '-RCA' : ''}-${miesiac}.xml`, r.xml);
+      void odswiezWysylki().catch(() => undefined);
       setInfo(
         r.walidacja.ok
-          ? 'KEDU zgodne ze schematem ZUS 5.6. Zaimportuj w Płatniku/ePłatniku, podpisz Profilem Zaufanym i wyślij.'
+          ? 'KEDU zgodne ze schematem ZUS 5.7. Zaimportuj w Płatniku/ePłatniku, podpisz Profilem Zaufanym i wyślij.'
           : `Uwaga walidacji: ${r.walidacja.bledy.slice(0, 3).join('; ')} — sprawdź w Płatniku po imporcie.`,
       );
     } catch (e) {
@@ -272,6 +236,10 @@ function KeduEksport({ miesiac, settings, korekta, onZamknij, onOznacz }: {
   if (laduje) return <p className="muted" style={{ marginTop: 8 }}>Liczenie propozycji DRA…</p>;
   if (blad) return <p className="warn" style={{ marginTop: 8 }}>Brak propozycji: {blad} <button className="btn ghost small" onClick={onZamknij}>Zamknij</button></p>;
   if (!prop) return <></>;
+  const { wakacje } = prop;
+  const roczne = wakacje ? null : prop.roczne;
+  const wRca = wakacje ? 'wymagane w RCA' : 'blok II, opcjonalnie';
+  const ryczalt = settings.formaOpodatkowania === 'ryczalt';
 
   return (
     <div style={{ marginTop: 12, borderTop: '1px solid var(--border)', paddingTop: 12 }}>
@@ -283,8 +251,22 @@ function KeduEksport({ miesiac, settings, korekta, onZamknij, onOznacz }: {
         <PoleNum label="Chorobowe" value={prop.chorobowe} onChange={(v) => set('chorobowe', v)} />
         <PoleNum label="Wypadkowe" value={prop.wypadkowe} onChange={(v) => set('wypadkowe', v)} />
         <PoleNum label="Zdrowotna" value={prop.zdrowotna} onChange={(v) => set('zdrowotna', v)} />
-        <PoleNum label="FP/FS" value={prop.fp} onChange={(v) => set('fp', v)} />
+        {!wakacje && <PoleNum label="FP/FS" value={prop.fp} onChange={(v) => set('fp', v)} />}
       </div>
+      {wakacje && (
+        <>
+          {prop.chorobowe > 0 && (
+            <label className="inline" style={{ marginTop: 8 }}>
+              <input type="checkbox" checked={chorobowePlatne} onChange={(e) => setChorobowePlatne(e.target.checked)} />
+              {' '}Zwolnienie nie obejmuje chorobowego (brak ubezpieczenia chorobowego w miesiącu przed złożeniem wniosku)
+            </label>
+          )}
+          <p style={{ marginTop: 8 }}>
+            Do zapłaty: <b>{fmtMoney(round2(prop.zdrowotna + (chorobowePlatne ? prop.chorobowe : 0)))}</b>
+            <span className="muted"> · z budżetu: {fmtMoney(round2(prop.emerytalne + prop.rentowe + prop.wypadkowe + (chorobowePlatne ? 0 : prop.chorobowe)))}</span>
+          </p>
+        </>
+      )}
       <div className="row" style={{ flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
         <PoleNum label="Podstawa em./rent." value={prop.podstawaEmerytalnaRentowa} onChange={(v) => set('podstawaEmerytalnaRentowa', v)} />
         <PoleNum label="Podstawa chorob." value={prop.podstawaChorobowa} onChange={(v) => set('podstawaChorobowa', v)} />
@@ -298,16 +280,31 @@ function KeduEksport({ miesiac, settings, korekta, onZamknij, onOznacz }: {
           <input value={prop.kodTytulu} onChange={(e) => set('kodTytulu', e.target.value)} style={{ width: 130 }} />
         </label>
         <label className="inline" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-          <span className="muted">Imię (blok II, opcjonalnie)</span>
+          <span className="muted">Imię ({wRca})</span>
           <input value={imie} onChange={(e) => setImie(e.target.value)} style={{ width: 150 }} />
         </label>
         <label className="inline" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-          <span className="muted">Nazwisko (blok II, opcjonalnie)</span>
+          <span className="muted">Nazwisko ({wRca})</span>
           <input value={nazwisko} onChange={(e) => setNazwisko(e.target.value)} style={{ width: 150 }} />
         </label>
+        <label className="inline" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <span className="muted">PESEL ({wakacje ? 'wymagany w RCA' : 'opcjonalnie'}; zapisze się w kopii pliku w Deklaracjach)</span>
+          <input value={pesel} onChange={(e) => setPesel(e.target.value)} inputMode="numeric" autoComplete="off" style={{ width: 150 }} />
+        </label>
         <PoleNum label="Dochód poprz. mies." value={prop.dochodPoprzedniMiesiac} onChange={(v) => set('dochodPoprzedniMiesiac', v)} />
-        <PoleNum label="Przychód YTD" value={prop.przychodYtd} onChange={(v) => set('przychodYtd', v)} />
+        <PoleNum label="Przychód od stycznia po składkach" value={prop.przychodYtd} onChange={(v) => set('przychodYtd', v)} />
       </div>
+      {roczne && (
+        <div className="row" style={{ flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+          <PoleNum label={`${ryczalt ? 'Przychód' : 'Dochód'} za ${roczne.rok} po składkach`} value={roczne.kwota} onChange={(v) => set('roczne', { ...roczne, kwota: v })} />
+          <PoleNum label="Roczna podstawa" value={roczne.podstawa} onChange={(v) => set('roczne', { ...roczne, podstawa: v })} />
+          <PoleNum label="Roczna składka" value={roczne.skladka} onChange={(v) => set('roczne', { ...roczne, skladka: v })} />
+          <PoleNum label="Suma składek z DRA" value={roczne.sumaNaleznych} onChange={(v) => set('roczne', { ...roczne, sumaNaleznych: v })} />
+          <span className="muted">
+            {roczne.skladka >= roczne.sumaNaleznych ? 'Dopłata' : 'Do zwrotu'}: <b>{fmtMoney(Math.abs(round2(roczne.skladka - roczne.sumaNaleznych)))}</b>
+          </span>
+        </div>
+      )}
       <div className="row" style={{ marginTop: 10 }}>
         <button className="btn" onClick={() => void pobierz()}>Pobierz KEDU</button>
         <button className="btn ghost" onClick={onZamknij}>Zamknij</button>

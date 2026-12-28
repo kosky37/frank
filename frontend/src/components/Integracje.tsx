@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState, type JSX } from 'react';
 import { aggregateMonth } from '../../src-shared/tax/pit.js';
+import { rozliczenieRoku } from '../../src-shared/tax/rok.js';
+import type { CostInvoice, SalesInvoice, TaxpayerSettings } from '../../src-shared/tax/types.js';
 import {
   buildJpkEwp,
   buildJpkPkpir,
@@ -7,31 +9,21 @@ import {
   czyNipPoprawny,
   mikrorachunek,
 } from '../../src-shared/tax/integrations.js';
-import { srodkiDoJpk } from './Majatek.js';
-import type { SrodekTrwaly } from '../lib/majatek.js';
-import { updateSettings, useStore } from '../lib/store.js';
-import { api, ApiError } from '../lib/api.js';
-import { monthLabel, todayISO } from '../lib/format.js';
+import { srodkiDoJpk, useSrodkiTrwale } from './Majatek.js';
+import { odswiezStore, updateSettings, useStore } from '../lib/store.js';
+import { api, bladApi } from '../lib/api.js';
+import { odswiezWysylki, terminDeklaracji, useWysylki, wybierzWpis } from '../lib/deklaracje.js';
+import { formatDataPL, monthLabel, todayISO } from '../lib/format.js';
+import { pobierzPlik as download } from '../lib/http.js';
+import { doWyslaniaKsef, odswiezKsef, useKsef } from '../lib/ksef.js';
 import { useSubTab } from '../lib/router.js';
 import { Badge, Field, Icon, kopiuj, Tabs, toast } from './ui.js';
 import { Audyt } from './Audyt.js';
 import { DeklaracjeZus } from './DeklaracjeZus.js';
+import { KsefCertyfikat } from './KsefCertyfikat.js';
 import { KsefOdbior } from './KsefOdbior.js';
 import { UrzadLookup } from './UrzadLookup.js';
 import { KsefMasowa } from './KsefMasowa.js';
-
-function download(name: string, text: string): void {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([text], { type: 'application/xml;charset=utf-8' }));
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-}
-
-function bladApi(e: unknown): string {
-  if (e instanceof ApiError) return `HTTP ${e.status}: ${e.message}`;
-  return e instanceof Error ? e.message : 'Nieznany błąd';
-}
 
 /** Ostatnie `n` miesięcy do bieżącego włącznie (najnowszy pierwszy). */
 export function ostatnieMiesiace(dzisISO: string, n: number): string[] {
@@ -45,12 +37,6 @@ export function ostatnieMiesiace(dzisISO: string, n: number): string[] {
   }
   return out;
 }
-
-const SRODOWISKA_KSEF = [
-  { value: 'test', label: 'Test', hint: 'Współdzielone środowisko integratorów — tylko dane testowe.' },
-  { value: 'demo', label: 'Demo', hint: 'Przedprodukcyjne, konfiguracja jak na produkcji.' },
-  { value: 'prod', label: 'Produkcja', hint: 'Prawdziwe faktury i wiążące UPO.' },
-] as const;
 
 const ZAKLADKI = ['ksef', 'jpk', 'zus', 'roczne', 'pomoc'] as const;
 type Zakladka = (typeof ZAKLADKI)[number];
@@ -68,8 +54,7 @@ export function IntegracjeTab(): JSX.Element {
   // w bieżącym miesiącu rozlicza się poprzedni
   const [miesiac, setMiesiac] = useState(ostatnieMiesiace(dzis, 2)[1]);
   const fakturyMiesiaca = sales.filter((s) => s.dataSprzedazy.slice(0, 7) === miesiac && s.status !== 'robocza');
-  const kwartal = `${miesiac.slice(0, 4)}-Q${Math.floor((Number(miesiac.slice(5, 7)) - 1) / 3) + 1}`;
-  const doWyslaniaKsef = sales.filter((s) => s.status === 'wystawiona' && (s.rodzaj ?? 'sprzedazy') !== 'proforma').length;
+  const czekaNaKsef = sales.filter(doWyslaniaKsef).length;
 
   const wyborMiesiaca = (
     <select aria-label="Okres" className="compact" value={miesiac} onChange={(e) => setMiesiac(e.target.value)}>
@@ -84,7 +69,7 @@ export function IntegracjeTab(): JSX.Element {
       <div className="page-head">
         <div>
           <h2>e-Urząd</h2>
-          <p>KSeF, JPK_V7 i ZUS — przygotowanie, walidacja schematem MF/ZUS i wysyłka z aplikacji.</p>
+          <p>KSeF, JPK_V7 i ZUS — przygotowanie, kontrola i wysyłka. Co już poszło, zobaczysz w zakładce Deklaracje.</p>
         </div>
         {(tab === 'jpk' || tab === 'ksef') && <div className="page-actions"><span className="muted">Okres</span>{wyborMiesiaca}</div>}
       </div>
@@ -93,7 +78,7 @@ export function IntegracjeTab(): JSX.Element {
         value={tab}
         onChange={setTab}
         tabs={[
-          { id: 'ksef', label: 'KSeF', count: doWyslaniaKsef },
+          { id: 'ksef', label: 'KSeF', count: czekaNaKsef },
           ...(settings.vatowiec ? [{ id: 'jpk' as const, label: 'JPK_V7 (VAT)' }] : []),
           { id: 'zus', label: 'ZUS (DRA)' },
           { id: 'roczne', label: 'Ewidencje roczne' },
@@ -113,13 +98,13 @@ export function IntegracjeTab(): JSX.Element {
 
       {tab === 'jpk' && (
         <div className="grid-2">
-          <JpkWysylka miesiac={miesiac} kwartal={kwartal} />
+          <JpkWysylka key={miesiac} miesiac={miesiac} />
           <Audyt miesiac={miesiac} sales={sales} settings={settings} />
         </div>
       )}
 
       {tab === 'zus' && (
-        <DeklaracjeZus miesiace={[...miesiace].filter((m) => m < dzis.slice(0, 7)).slice(0, 12).reverse()} sales={sales} costs={costs} settings={settings} />
+        <DeklaracjeZus miesiace={[...miesiace].filter((m) => m < dzis.slice(0, 7)).slice(0, 12)} sales={sales} costs={costs} settings={settings} />
       )}
 
       {tab === 'roczne' && <EwidencjeRoczne />}
@@ -131,66 +116,132 @@ export function IntegracjeTab(): JSX.Element {
 
 function KsefPolaczenie(): JSX.Element {
   const { settings } = useStore();
+  const { metoda } = useKsef();
+  const token = settings.ksefToken ?? '';
+  const [edycja, setEdycja] = useState(false);
+  const [nowy, setNowy] = useState('');
   const [busy, setBusy] = useState(false);
   const [wynik, setWynik] = useState<{ ok: boolean; tekst: string } | null>(null);
-  const sr = settings.ksefSrodowisko ?? 'test';
+  const formularz = edycja || !token;
 
   async function sprawdz(): Promise<void> {
     setBusy(true);
     setWynik(null);
     try {
       const r = await api.ksef.sprawdz();
-      setWynik({ ok: true, tekst: `Połączono (${r.srodowisko}): ${r.info}` });
+      setWynik({ ok: true, tekst: `Połączono z KSeF. ${r.info}` });
     } catch (e) {
       setWynik({ ok: false, tekst: bladApi(e) });
     } finally {
       setBusy(false);
+      void odswiezKsef().catch(() => undefined);
     }
+  }
+
+  async function zapisz(): Promise<void> {
+    updateSettings({ ksefToken: nowy.trim() });
+    setNowy('');
+    setEdycja(false);
+    await sprawdz();
+    await odswiezStore();
+  }
+
+  function usun(): void {
+    if (!window.confirm('Usunąć token KSeF z Franka? Bez ważnego certyfikatu wysyłka i odbiór faktur przestaną działać.')) return;
+    updateSettings({ ksefToken: null });
+    setWynik(null);
   }
 
   return (
     <div className="card">
       <div className="card-head">
         <h3>Połączenie z KSeF</h3>
-        <Badge tone={sr === 'prod' ? 'red' : 'blue'}>{sr === 'prod' ? 'produkcja' : sr}</Badge>
+        {metoda ? <Badge tone="green">{metoda === 'certyfikat' ? 'logowanie certyfikatem' : 'logowanie tokenem'}</Badge> : <Badge tone="amber">brak logowania</Badge>}
       </div>
       <div className="stack">
-        <Field label="Środowisko" hint={SRODOWISKA_KSEF.find((o) => o.value === sr)?.hint}>
-          <select value={sr} onChange={(e) => updateSettings({ ksefSrodowisko: e.target.value as typeof sr })}>
-            {SRODOWISKA_KSEF.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-          </select>
-        </Field>
-        <Field label="Token KSeF" hint="Aplikacja Podatnika KSeF → Tokeny (logowanie Profilem Zaufanym). Ważny do 31.12.2026 — potem certyfikat KSeF.">
-          <input
-            type="password"
-            value={settings.ksefToken ?? ''}
-            onChange={(e) => updateSettings({ ksefToken: e.target.value })}
-            placeholder="Wklej token…"
-            autoComplete="off"
-          />
-        </Field>
-        <div>
-          <button className="btn secondary" disabled={busy || !settings.ksefToken} onClick={() => void sprawdz()}>
-            <Icon name="checkCircle" size={16} /> {busy ? 'Sprawdzanie…' : 'Sprawdź połączenie'}
-          </button>
+        <KsefCertyfikat onZapisano={sprawdz} />
+        <div className="form-section">
+          <h4>Token KSeF</h4>
+          {!formularz && (
+            <dl className="dl">
+              <dt>Token</dt><dd className="mono">••••••••{token.slice(-4)}</dd>
+              {settings.ksefTokenZapisano && <><dt>Zapisany</dt><dd>{formatDataPL(settings.ksefTokenZapisano)}</dd></>}
+            </dl>
+          )}
+          {formularz && (
+            <Field label={token ? 'Nowy token KSeF' : 'Token KSeF'} hint="Aplikacja Podatnika KSeF → Tokeny (logowanie Profilem Zaufanym).">
+              <input
+                type="password"
+                name="ksef-token-nowy"
+                value={nowy}
+                onChange={(e) => setNowy(e.target.value)}
+                placeholder="Wklej token…"
+                autoComplete="new-password"
+              />
+            </Field>
+          )}
+          <div className="btn-group">
+            {formularz ? (
+              <>
+                <button className="btn secondary" disabled={busy || nowy.trim().length < 20} onClick={() => void zapisz()}>Zapisz token i sprawdź</button>
+                {token && <button className="btn ghost" onClick={() => { setEdycja(false); setNowy(''); }}>Anuluj</button>}
+              </>
+            ) : (
+              <>
+                <button className="btn ghost" onClick={() => setEdycja(true)}>Zmień token</button>
+                <button className="btn ghost" onClick={usun}>Usuń token</button>
+              </>
+            )}
+          </div>
+          {token && metoda === 'certyfikat' && <div className="field-hint">Token jest zapasowy. Frank użyje go, gdy certyfikat wygaśnie albo go usuniesz.</div>}
         </div>
+        {metoda && (
+          <div className="btn-group">
+            <button className="btn secondary" disabled={busy} onClick={() => void sprawdz()}>
+              <Icon name="checkCircle" size={16} /> {busy ? 'Sprawdzanie…' : 'Sprawdź połączenie'}
+            </button>
+          </div>
+        )}
         {wynik && <div className={wynik.ok ? 'ok-box' : 'err-box'}>{wynik.tekst}</div>}
         <div className="muted">
-          Token zapisuje się tylko w Twojej bazie (ustawienia), nigdy w repozytorium. Faktury wysyłasz z panelu faktury
-          („Wyślij do KSeF”) albo masowo powyżej.
+          Certyfikat i token są zapisane w bazie na dysku i w każdej kopii zapasowej. Czyszczenie przeglądarki ich nie usunie.
         </div>
+        {metoda !== 'certyfikat' && (
+          <div className="warn">
+            Obowiązujące rozporządzenie pozwala logować się tokenem do 31.12.2026. Ministerstwo zapowiedziało, że tokeny zostaną,
+            ale do 28.12.2026 zmiana nie ukazała się w Dzienniku Ustaw. Certyfikat działa niezależnie od tego.
+            Komunikaty: <a href="https://ksef.podatki.gov.pl" target="_blank" rel="noreferrer">ksef.podatki.gov.pl</a>.
+          </div>
+        )}
       </div>
     </div>
   );
 }
 
+function nadwyzkaZPoprzedniego(miesiac: string, kwartalny: boolean, dane: [SalesInvoice[], CostInvoice[], TaxpayerSettings, string]): number {
+  const n = Number(miesiac.slice(5, 7)) - (kwartalny ? 3 : 1);
+  const rok = Number(miesiac.slice(0, 4)) - (n < 1 ? 1 : 0);
+  const poprzedni = `${rok}-${String(n < 1 ? n + 12 : n).padStart(2, '0')}`;
+  return rozliczenieRoku(rok, ...dane).miesiace.find((m) => m.miesiac === poprzedni)?.vatNadwyzka ?? 0;
+}
+
 /** Wysyłka JPK_V7M(3)/V7K(3) danymi autoryzującymi — podgląd XSD, wysyłka, status/UPO. */
-function JpkWysylka({ miesiac, kwartal }: { miesiac: string; kwartal: string }): JSX.Element {
-  const { settings } = useStore();
-  const [kwartalny, setKwartalny] = useState(settings.okresVat === 'kwartalny');
+function JpkWysylka({ miesiac }: { miesiac: string }): JSX.Element {
+  const { sales, costs, settings } = useStore();
+  const wysylki = useWysylki();
+  const wpis = wybierzWpis(wysylki, 'jpk', miesiac);
+  const zlozona = wpis?.status === 'przyjeta' || wpis?.status === 'wyslana';
+  const kwartalny = settings.okresVat === 'kwartalny';
+  const zDeklaracja = !kwartalny || Number(miesiac.slice(5, 7)) % 3 === 0;
+  const dzis = todayISO();
+  const wyliczonaNadwyzka = useMemo(
+    () => (zDeklaracja ? nadwyzkaZPoprzedniego(miesiac, kwartalny, [sales, costs, settings, dzis]) : 0),
+    [miesiac, kwartalny, zDeklaracja, sales, costs, settings, dzis],
+  );
+  const [nadwyzkaReczna, setNadwyzkaReczna] = useState<string | null>(null);
+  const nadwyzka = zDeklaracja ? Math.max(0, Math.round(Number(nadwyzkaReczna ?? wyliczonaNadwyzka) || 0)) : 0;
   const [busy, setBusy] = useState(false);
   const [info, setInfo] = useState<{ ok: boolean; tekst: string } | null>(null);
-  const [refNum, setRefNum] = useState('');
   const [imie, setImie] = useState(settings.wlascicielImie ?? '');
   const [nazwisko, setNazwisko] = useState(settings.wlascicielNazwisko ?? '');
   const [dataUrodzenia, setDataUrodzenia] = useState(settings.wlascicielDataUrodzenia ?? '');
@@ -215,8 +266,10 @@ function JpkWysylka({ miesiac, kwartal }: { miesiac: string; kwartal: string }):
   }, [settings.autoryzacjaNipLubPesel, zapisanaKwota]);
   const [cel, setCel] = useState(1);
 
-  const okresLabel = kwartalny ? kwartal.replace('-', ' ') : monthLabel(miesiac);
-  const autoryzacjaOk = imie.trim() && nazwisko.trim() && /^\d{4}-\d{2}-\d{2}$/.test(dataUrodzenia);
+  const okresLabel = monthLabel(miesiac);
+  const kwartal = `Q${Math.ceil(Number(miesiac.slice(5, 7)) / 3)} ${miesiac.slice(0, 4)}`;
+  const formularz = kwartalny ? 'JPK_V7K' : 'JPK_V7M';
+  const autoryzacjaOk = imie.trim() && nazwisko.trim() && kwota !== '' && /^\d{4}-\d{2}-\d{2}$/.test(dataUrodzenia);
   // Podgląd wymaga kompletu danych firmy — te same pola, które backend wstawiłby
   // jako placeholdery (i zwrócił w `braki`). Bez tego przycisk jest zablokowany.
   const brakiUstawien: string[] = [];
@@ -232,9 +285,9 @@ function JpkWysylka({ miesiac, kwartal }: { miesiac: string; kwartal: string }):
     setBusy(true);
     setInfo(null);
     try {
-      const r = await api.jpk.podglad(kwartalny ? undefined : miesiac, kwartalny ? kwartal : undefined);
-      download(`JPK_${kwartalny ? 'V7K-' + kwartal : 'V7M-' + miesiac}.xml`, r.xml);
-      const uwaga = r.uwaga ? ` ${r.uwaga}` : '';
+      const r = await api.jpk.podglad(miesiac, kwartalny, nadwyzka);
+      download(`${formularz}-${miesiac}.xml`, r.xml);
+      const uwaga = r.kwota != null ? ` VAT do zapłaty: ${r.kwota} zł.` : '';
       const pom = (r.pominiete ?? []).length > 0 ? ` Pominięto: ${(r.pominiete ?? []).join('; ')}.` : '';
       const braki = (r.braki ?? []).length > 0
         ? ` Do uzupełnienia przed wysyłką (w pliku są placeholdery): ${(r.braki ?? []).join('; ')}.`
@@ -254,16 +307,16 @@ function JpkWysylka({ miesiac, kwartal }: { miesiac: string; kwartal: string }):
     }
   }
 
-  async function wyslij(prod: boolean): Promise<void> {
-    if (prod && !window.confirm(`Wysłać JPK za ${okresLabel} do Ministerstwa Finansów (produkcja)? To prawdziwa deklaracja VAT.`)) return;
+  async function wyslij(): Promise<void> {
+    if (!window.confirm(`Wysłać ${formularz} za ${okresLabel} do Ministerstwa Finansów${cel === 2 ? ' jako korektę' : ''}?`)) return;
     setBusy(true);
     setInfo(null);
     try {
       const r = await api.jpk.wyslij({
-        miesiac: kwartalny ? undefined : miesiac,
-        kwartal: kwartalny ? kwartal : undefined,
-        srodowisko: prod ? 'prod' : 'test',
+        miesiac,
+        kwartalnie: kwartalny,
         celZlozenia: cel,
+        nadwyzkaPoprzednia: nadwyzka,
         osobaFizyczna: true,
         imie, nazwisko, dataUrodzenia,
         telefon: telefon || undefined,
@@ -272,31 +325,20 @@ function JpkWysylka({ miesiac, kwartal }: { miesiac: string; kwartal: string }):
         kwotaPrzychodu: Number(kwota) || 0,
         zwrotTryb: 'P_540',
       });
-      setRefNum(r.referenceNumber);
       const pom = (r.pominiete ?? []).length > 0 ? ` Pominięto w ewidencji: ${(r.pominiete ?? []).join('; ')}.` : '';
       setInfo(
         r.kod === 200
           ? { ok: true, tekst: `Przyjęto — UPO pobrane. Numer referencyjny: ${r.referenceNumber}. ${r.opis}${pom}` }
-          : { ok: r.kod < 400, tekst: `Bramka zwróciła kod ${r.kod}: ${r.opis} (ref ${r.referenceNumber})${pom}` },
+          : r.kod < 400
+            ? { ok: true, tekst: `JPK przekazany do MF i czeka na potwierdzenie. Status sprawdzisz w zakładce Deklaracje. Numer referencyjny: ${r.referenceNumber}.${pom}` }
+            : { ok: false, tekst: `MF odrzuciło plik (kod ${r.kod}): ${r.opis}${pom}` },
       );
-      if (r.upo) download(`UPO-JPK-${kwartalny ? kwartal : miesiac}.xml`, r.upo);
+      if (r.upo) download(`UPO-${formularz}-${miesiac}.xml`, r.upo);
       if (r.kod === 200) toast(`JPK za ${okresLabel} przyjęty`);
     } catch (e) {
       setInfo({ ok: false, tekst: `Wysyłka: ${bladApi(e)}` });
     } finally {
-      setBusy(false);
-    }
-  }
-
-  async function sprawdzStatus(): Promise<void> {
-    if (!refNum) return;
-    setBusy(true);
-    try {
-      const s = await api.jpk.status(refNum, 'test');
-      setInfo({ ok: true, tekst: `Status ${refNum}: ${JSON.stringify(s).slice(0, 400)}` });
-    } catch (e) {
-      setInfo({ ok: false, tekst: `Status: ${bladApi(e)}` });
-    } finally {
+      void odswiezWysylki().catch(() => undefined);
       setBusy(false);
     }
   }
@@ -305,14 +347,22 @@ function JpkWysylka({ miesiac, kwartal }: { miesiac: string; kwartal: string }):
     <div className="card">
       <div className="card-head">
         <div>
-          <h3>JPK_V7 za {okresLabel}</h3>
-          <p>Ewidencja + deklaracja VAT, termin: 25. dnia po okresie</p>
+          <h3>{formularz} za {okresLabel}</h3>
+          <p>
+            {!kwartalny ? 'Ewidencja i deklaracja VAT' : zDeklaracja ? `Ewidencja za miesiąc i deklaracja za ${kwartal}` : `Sama ewidencja — deklaracja za ${kwartal} po kwartale`}
+            {' • '}termin {formatDataPL(terminDeklaracji('jpk', miesiac))}
+          </p>
         </div>
-        <label className="inline" title="Deklaracja kwartalna V7K (ewidencja z 3 miesięcy)">
-          <input type="checkbox" checked={kwartalny} onChange={(e) => setKwartalny(e.target.checked)} />
-          kwartalnie (V7K)
-        </label>
       </div>
+      {wpis && zlozona && (
+        <div className="ok-box" style={{ marginBottom: 12 }}>
+          JPK za ten okres jest już {wpis.status === 'przyjeta' ? 'przyjęty' : 'wysłany'}{wpis.dataWyslania ? ` (${formatDataPL(wpis.dataWyslania)})` : ''}. Zmianę wyślij jako korektę.{' '}
+          <a href="#/deklaracje">Szczegóły</a>
+        </div>
+      )}
+      {wpis?.status === 'odrzucona' && (
+        <div className="err-box" style={{ marginBottom: 12 }}>Poprzednia wysyłka została odrzucona: {wpis.opis}</div>
+      )}
       {podgladZablokowany && (
         <div className="warn" style={{ marginBottom: 12 }}>
           Uzupełnij przed pobraniem JPK (<a href="#/ustawienia/firma">Ustawienia → Firma i faktury</a>):{' '}
@@ -332,6 +382,11 @@ function JpkWysylka({ miesiac, kwartal }: { miesiac: string; kwartal: string }):
               <Icon name="download" size={15} /> Pobierz i zwaliduj XML
             </button>
           </div>
+          {zDeklaracja && (
+            <Field label="Nadwyżka VAT z poprzedniej deklaracji (P_39, zł)" hint="Wyliczona z dokumentów we Franku. Popraw, jeśli w ostatniej deklaracji było inaczej.">
+              <input type="number" min={0} step={1} value={nadwyzkaReczna ?? String(wyliczonaNadwyzka)} onChange={(e) => setNadwyzkaReczna(e.target.value)} />
+            </Field>
+          )}
           {podgladZablokowany && (
             <div className="field-hint">Przycisk odblokuje się po uzupełnieniu braków z listy powyżej.</div>
           )}
@@ -339,8 +394,7 @@ function JpkWysylka({ miesiac, kwartal }: { miesiac: string; kwartal: string }):
         <div className="form-section">
           <h4><span className="chip-icon pit" style={{ width: 24, height: 24 }}>2</span> Podpisz danymi autoryzującymi</h4>
           <p className="muted" style={{ margin: 0 }}>
-            Bez kwalifikowanego podpisu: NIP/PESEL, imię, nazwisko, data urodzenia i przychód z zeznania za {rokMinus2} (0 gdy brak).
-            Imię/nazwisko/datę podpowiadamy z Ustawień (Dane właściciela) — backend też ich użyje, gdy pole zostawisz puste.
+            Bez kwalifikowanego podpisu: NIP/PESEL, imię, nazwisko, data urodzenia i przychód z zeznania za {rokMinus2} (wpisz 0, jeśli go nie było).
           </p>
           <div className="form-grid-3">
             <Field label="Imię"><input value={imie} onChange={(e) => setImie(e.target.value)} autoComplete="off" /></Field>
@@ -374,19 +428,12 @@ function JpkWysylka({ miesiac, kwartal }: { miesiac: string; kwartal: string }):
         <div className="form-section">
           <h4><span className="chip-icon pit" style={{ width: 24, height: 24 }}>3</span> Wyślij</h4>
           <div className="btn-group">
-            <button className="btn secondary" disabled={busy || !autoryzacjaOk} onClick={() => void wyslij(false)}>
-              {busy ? 'Wysyłanie…' : 'Wyślij na środowisko testowe'}
+            <button className="btn" disabled={busy || !autoryzacjaOk || podgladZablokowany || (zlozona && cel === 1)} onClick={() => void wyslij()}>
+              <Icon name="send" size={15} /> {busy ? 'Wysyłanie… (do 3 minut)' : cel === 2 ? 'Wyślij korektę do MF' : 'Wyślij do MF'}
             </button>
-            <button className="btn" disabled={busy || !autoryzacjaOk} onClick={() => void wyslij(true)}>
-              <Icon name="send" size={15} /> Wyślij do MF
-            </button>
-            {refNum && (
-              <button className="btn ghost small" disabled={busy} onClick={() => void sprawdzStatus()}>
-                Sprawdź status
-              </button>
-            )}
           </div>
-          {!autoryzacjaOk && <div className="field-hint">Uzupełnij imię, nazwisko i datę urodzenia.</div>}
+          {!autoryzacjaOk && <div className="field-hint">Uzupełnij imię, nazwisko, datę urodzenia i przychód.</div>}
+          {zlozona && cel === 1 && <div className="field-hint">JPK za ten okres jest już złożony — wybierz cel „Korekta”, żeby wysłać poprawkę.</div>}
         </div>
         {info && <div className={info.ok ? 'ok-box' : 'err-box'}>{info.tekst}</div>}
       </div>
@@ -403,13 +450,7 @@ function EwidencjeRoczne(): JSX.Element {
       .filter((s) => s.przychodNetto !== 0 || s.kosztyNettoPit !== 0),
     [rok, sales, costs, settings],
   );
-  const srodkiTrwale: SrodekTrwaly[] = useMemo(() => {
-    try {
-      const raw = localStorage.getItem('frank-srodki-trwale');
-      if (raw) return JSON.parse(raw) as SrodekTrwaly[];
-    } catch { /* ignore */ }
-    return [];
-  }, []);
+  const srodkiTrwale = useSrodkiTrwale();
   const ryczalt = settings.formaOpodatkowania === 'ryczalt';
   return (
     <div className="card">
@@ -451,7 +492,7 @@ function KluczeIPomoc(): JSX.Element {
         <h3>Klucze i rachunki</h3>
         <div className="stack">
           <Field label="Klucz API GUS BIR (wyszukiwanie firm po NIP)" hint="Bezpłatnie na api.stat.gov.pl. Biała Lista MF i NBP nie wymagają klucza.">
-            <input value={settings.gusApiKey ?? ''} onChange={(e) => updateSettings({ gusApiKey: e.target.value })} placeholder="Klucz BIR…" autoComplete="off" />
+            <input value={settings.gusApiKey ?? ''} onChange={(e) => updateSettings({ gusApiKey: e.target.value })} placeholder="Klucz BIR…" autoComplete="off" name="gus-bir" />
           </Field>
           <Field label="Adres do e-Doręczeń" hint="Obowiązkowy wpis w CEIDG od 1.10.2026 (edoreczenia.gov.pl).">
             <input value={settings.edoreczeniaAdres ?? ''} onChange={(e) => updateSettings({ edoreczeniaAdres: e.target.value })} placeholder="AE:PL-…" />
@@ -474,7 +515,7 @@ function KluczeIPomoc(): JSX.Element {
       <div className="card">
         <h3>Jak to podłączyć</h3>
         <ol className="muted" style={{ paddingLeft: 18, margin: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <li><b>KSeF:</b> token z Aplikacji Podatnika (Profil Zaufany) → wklej w zakładce KSeF → „Sprawdź połączenie”. Zacznij od środowiska testowego.</li>
+          <li><b>KSeF:</b> certyfikat (typ „uwierzytelnianie”) z kluczem albo token z Aplikacji Podatnika → dodaj w zakładce KSeF → „Sprawdź połączenie”.</li>
           <li><b>JPK_V7:</b> pobierz i zwaliduj plik, podpisz danymi autoryzującymi (imię, nazwisko, data urodzenia, przychód sprzed 2 lat) i wyślij. UPO pobiera się automatycznie.</li>
           <li><b>ZUS:</b> ZUS nie ma API do wysyłki — pobierz plik KEDU, zaimportuj w ePłatniku (PUE/eZUS), podpisz Profilem Zaufanym i wyślij do 20.</li>
           <li><b>GUS BIR:</b> klucz z api.stat.gov.pl (wyszukiwanie kontrahentów po NIP).</li>

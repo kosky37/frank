@@ -1,10 +1,6 @@
 import type { TaxpayerSettings } from './types.js';
-import { RATES_2026 } from './rates2026.js';
+import { RATES_2026, TABELE_STAWEK, stawkiMiesiaca, stawkiNaRok, type NieogloszonaStawka, type Rates2026 } from './rates2026.js';
 import { round2 } from './vat.js';
-
-// Składki ZUS 2026 — edytowalne w Ustawieniach.
-// Zdrowotna zależy od formy: skala 9% dochodu (min), liniowy 4.9% (min), ryczałt tiers.
-// Rok składkowy II–I: styczeń = stara minimalna 314,96; od lutego 432,54.
 
 export interface ZusResult {
   spoleczne: number;
@@ -16,19 +12,103 @@ export interface ZusResult {
 
 /** Minimalna zdrowotna dla danego miesiąca (yyyy-mm). */
 export function zdrowotnaMin(miesiac: string, fallback: number): number {
-  if (miesiac.endsWith('-01')) return RATES_2026.zusZdrowotnaMinStyczen;
-  return Math.max(fallback, RATES_2026.zusZdrowotnaMinLiniowy);
+  const r = stawkiMiesiaca(miesiac);
+  if (miesiac.endsWith('-01')) return r.zusZdrowotnaMinStyczen;
+  if (TABELE_STAWEK.some((t) => rowne(t.zusZdrowotnaMinLiniowy, fallback))) return r.zusZdrowotnaMinLiniowy;
+  return Math.max(fallback, r.zusZdrowotnaMinLiniowy);
 }
 
-/**
- * Zdrowotna ryczałtowca wg przychodu rocznego (przychód − społeczne):
- * ≤60k → 498,35; ≤300k → 830,58; powyżej → 1 495,04.
- */
-export function ryczaltZdrowotna(przychodRocznyPoSpolecznych: number): number {
-  const [t1, t2, t3] = RATES_2026.ryczaltZdrowotnaTiers;
+function rowne(a: number, b: number): boolean {
+  return Math.abs(a - b) < 0.05;
+}
+
+export function ryczaltZdrowotna(
+  przychodRocznyPoSpolecznych: number,
+  tiers: [number, number, number] = RATES_2026.ryczaltZdrowotnaTiers,
+): number {
+  const [t1, t2, t3] = tiers;
   if (przychodRocznyPoSpolecznych <= 60000) return t1;
   if (przychodRocznyPoSpolecznych <= 300000) return t2;
   return t3;
+}
+
+const STOPA_EMERYTALNA = 0.1952;
+const STOPA_RENTOWA = 0.08;
+const STOPA_CHOROBOWA = 0.0245;
+
+export function spoleczneOdPodstawy(podstawa: number, chorobowe: boolean): number {
+  const c = (stopa: number) => round2(podstawa * stopa);
+  return round2(
+    c(STOPA_EMERYTALNA) + c(STOPA_RENTOWA) + c(RATES_2026.wypadkowaStopa) + (chorobowe ? c(STOPA_CHOROBOWA) : 0),
+  );
+}
+
+export function podstawaDuzegoZus(r: Rates2026): number {
+  return round2(r.przecietnePrognozowane * 0.6);
+}
+
+function podstawaSchematu(schemat: TaxpayerSettings['zusSchemat'], r: Rates2026): number | undefined {
+  if (schemat === 'duzy') return podstawaDuzegoZus(r);
+  if (schemat === 'preferencyjny') return r.preferencyjnaBaza;
+  return undefined;
+}
+
+export function rozpoznaneChorobowe(settings: TaxpayerSettings): boolean | undefined {
+  for (const r of TABELE_STAWEK) {
+    const podstawa = podstawaSchematu(settings.zusSchemat, r);
+    if (podstawa === undefined) return undefined;
+    for (const chorobowe of [false, true]) {
+      if (rowne(spoleczneOdPodstawy(podstawa, chorobowe), settings.zusSpoleczneMies)) return chorobowe;
+    }
+  }
+  return undefined;
+}
+
+export function spoleczneNaRok(settings: TaxpayerSettings, rok: number): number {
+  const cel = podstawaSchematu(settings.zusSchemat, stawkiNaRok(rok));
+  const chorobowe = rozpoznaneChorobowe(settings);
+  if (cel === undefined || chorobowe === undefined) return round2(settings.zusSpoleczneMies);
+  return spoleczneOdPodstawy(cel, chorobowe);
+}
+
+export function fpNaRok(settings: TaxpayerSettings, rok: number): number {
+  const kwota = round2(settings.zusFPMies);
+  if (settings.zusSchemat !== 'duzy') return kwota;
+  const fp = (r: Rates2026): number => fpNalezny(podstawaDuzegoZus(r), r.zusStopaFP, r.placaMinimalna);
+  return TABELE_STAWEK.some((r) => rowne(fp(r), kwota)) ? fp(stawkiNaRok(rok)) : kwota;
+}
+
+export function progRyczaltuNaRok(kwota: number, rok: number): number {
+  for (const r of TABELE_STAWEK) {
+    const i = r.ryczaltZdrowotnaTiers.findIndex((t) => rowne(t, kwota));
+    if (i >= 0) return stawkiNaRok(rok).ryczaltZdrowotnaTiers[i];
+  }
+  return round2(kwota);
+}
+
+export function nieogloszoneDla(settings: TaxpayerSettings, rok: number): NieogloszonaStawka[] {
+  const { nieogloszone } = stawkiNaRok(rok);
+  if (rok > TABELE_STAWEK[TABELE_STAWEK.length - 1].rok) return nieogloszone.slice(0, 1);
+  return nieogloszone.filter((n) => {
+    if (n.klucz === 'ryczaltZdrowotnaTiers') return settings.formaOpodatkowania === 'ryczalt';
+    if (n.klucz === 'zusDuzyFP') return settings.zusFPMies > 0 && settings.zusSchemat !== 'start' && settings.zusSchemat !== 'ulgowy';
+    return true;
+  });
+}
+
+export function pelnyZusNaRok(
+  settings: TaxpayerSettings,
+  stawki: Rates2026,
+): Pick<TaxpayerSettings, 'zusSchemat' | 'zusSpoleczneMies' | 'zusFPMies' | 'zusZdrowotnaMies'> {
+  const bezChorobowego = rozpoznaneChorobowe(settings) === false;
+  return {
+    zusSchemat: 'duzy',
+    zusSpoleczneMies: bezChorobowego ? spoleczneOdPodstawy(podstawaDuzegoZus(stawki), false) : stawki.zusDuzySpoleczne,
+    zusFPMies: stawki.zusDuzyFP,
+    zusZdrowotnaMies: settings.formaOpodatkowania === 'ryczalt'
+      ? progRyczaltuNaRok(settings.zusZdrowotnaMies, stawki.rok)
+      : stawki.zusZdrowotnaMinLiniowy,
+  };
 }
 
 /** Kod tytułu ubezpieczenia dla schematu ZUS (do DRA). */
@@ -43,7 +123,7 @@ export function zusKodTytulu(schemat: TaxpayerSettings['zusSchemat']): string {
     case 'maly':
       return '05 90';
     default:
-      return '01 10';
+      return '05 10';
   }
 }
 
@@ -54,19 +134,16 @@ export function zusMiesieczny(
   miesiac = '',
   przychodRocznyPoSpolecznych?: number,
 ): ZusResult {
-  // Ulga na start: tylko zdrowotna (społeczne + FP = 0).
-  if (settings.zusSchemat === 'start' || settings.zusSchemat === 'ulgowy') {
-    const zdrowotna = miesiac ? zdrowotnaMin(miesiac, settings.zusZdrowotnaMies) : round2(settings.zusZdrowotnaMies);
-    return { spoleczne: 0, zdrowotna, fp: 0, razem: zdrowotna, opis: 'Ulga na start: tylko zdrowotna (6 mies.)' };
-  }
+  const start = settings.zusSchemat === 'start' || settings.zusSchemat === 'ulgowy';
   // Wakacje składkowe: 1 miesiąc w roku bez społecznych i FP, zdrowotna zostaje.
   const wakacje = miesiac !== '' && settings.wakacjeSkladkoweMiesiac === miesiac;
-  const spoleczne = wakacje ? 0 : round2(settings.zusSpoleczneMies);
-  const fp = wakacje ? 0 : round2(settings.zusFPMies);
+  const rokMiesiaca = Number(miesiac.slice(0, 4));
+  const spoleczne = wakacje || start ? 0 : rokMiesiaca > 0 ? spoleczneNaRok(settings, rokMiesiaca) : round2(settings.zusSpoleczneMies);
+  const fp = wakacje || start ? 0 : rokMiesiaca > 0 ? fpNaRok(settings, rokMiesiaca) : round2(settings.zusFPMies);
   let zdrowotna: number;
   let opis: string;
   if (settings.formaOpodatkowania === 'skala') {
-    // 9% dochodu, min. wg miesiąca (styczeń 314,96; od II 432,54)
+    // 9% dochodu, min. wg miesiąca (styczeń po stawce poprzedniego roku składkowego)
     const base = dochodMies ?? 0;
     const min = miesiac ? zdrowotnaMin(miesiac, settings.zusZdrowotnaMies) : settings.zusZdrowotnaMies;
     zdrowotna = Math.max(min, round2(base * 0.09));
@@ -80,13 +157,15 @@ export function zusMiesieczny(
     // ryczałt: tier z przychodu rocznego gdy znany, inaczej wartość z Ustawień
     void przychodMies;
     if (typeof przychodRocznyPoSpolecznych === 'number') {
-      zdrowotna = ryczaltZdrowotna(przychodRocznyPoSpolecznych);
-      opis = 'Zdrowotna ryczałt: tier z przychodu rocznego (498/831/1495)';
+      const { ryczaltZdrowotnaTiers } = stawkiNaRok(rokMiesiaca);
+      zdrowotna = ryczaltZdrowotna(przychodRocznyPoSpolecznych, ryczaltZdrowotnaTiers);
+      opis = `Zdrowotna ryczałt: tier z przychodu rocznego (${ryczaltZdrowotnaTiers.map((t) => Math.round(t)).join('/')})`;
     } else {
-      zdrowotna = round2(settings.zusZdrowotnaMies);
+      zdrowotna = rokMiesiaca > 0 ? progRyczaltuNaRok(settings.zusZdrowotnaMies, rokMiesiaca) : round2(settings.zusZdrowotnaMies);
       opis = 'Zdrowotna ryczałt: wg przedziału przychodu (wartość z Ustawień)';
     }
   }
+  if (start) opis = `Ulga na start: tylko zdrowotna (6 mies.). ${opis}`;
   return { spoleczne, zdrowotna, fp, razem: round2(spoleczne + zdrowotna + fp), opis: wakacje ? `${opis} + wakacje składkowe` : opis };
 }
 
@@ -111,6 +190,7 @@ export function rocznyZusForma(
   zdrowMinMies: number,
   wakacje = false,
   miesiace = 12,
+  rok = RATES_2026.rok,
 ): RocznyZus {
   const m = Math.max(1, Math.min(12, Math.round(miesiace) || 12));
   const miesSpol = wakacje ? Math.max(0, m - 1) : m;
@@ -120,7 +200,7 @@ export function rocznyZusForma(
   let zdrowotna: number;
   if (forma === 'skala') zdrowotna = Math.max(minRok, round2(dochodRoczny * 0.09));
   else if (forma === 'liniowy') zdrowotna = Math.max(minRok, round2(dochodRoczny * 0.049));
-  else zdrowotna = round2(ryczaltZdrowotna(przychodRocznyPoSpolecznych) * m);
+  else zdrowotna = round2(ryczaltZdrowotna(przychodRocznyPoSpolecznych, stawkiNaRok(rok).ryczaltZdrowotnaTiers) * m);
   return { spoleczne, zdrowotna, fp, razem: round2(spoleczne + zdrowotna + fp) };
 }
 
@@ -132,8 +212,9 @@ export function rocznyZusForma(
 export function skladkiSchematu(
   schemat: TaxpayerSettings['zusSchemat'],
   sredniDochodMiesieczny = 0,
+  rok = RATES_2026.rok,
 ): { spoleczne: number; fp: number; podstawa: number; opis: string } {
-  const r = RATES_2026;
+  const r = stawkiNaRok(rok);
   if (schemat === 'preferencyjny') {
     return {
       spoleczne: r.zusPreferencyjnySpoleczne,
@@ -144,11 +225,11 @@ export function skladkiSchematu(
   }
   if (schemat === 'maly_plus' || schemat === 'maly') {
     const minPodstawa = round2(r.placaMinimalna * 0.3);
-    const maxPodstawa = round2(r.przecietnePrognozowane * 0.6);
+    const maxPodstawa = podstawaDuzegoZus(r);
     const podstawa = Math.min(maxPodstawa, Math.max(minPodstawa, round2(sredniDochodMiesieczny * 0.5)));
     return {
       spoleczne: round2(podstawa * r.zusStopaSpol),
-      fp: fpNalezny(podstawa),
+      fp: fpNalezny(podstawa, r.zusStopaFP, r.placaMinimalna),
       podstawa,
       opis: 'Mały ZUS Plus: podstawa = połowa śr. dochodu (36 mies. w 60 mies.)',
     };
@@ -157,7 +238,7 @@ export function skladkiSchematu(
     return {
       spoleczne: r.zusDuzySpoleczne,
       fp: r.zusDuzyFP,
-      podstawa: round2(r.przecietnePrognozowane * 0.6),
+      podstawa: podstawaDuzegoZus(r),
       opis: 'Duży ZUS: pełna podstawa 60% prognozy',
     };
   }
@@ -175,16 +256,20 @@ export function fpNalezny(
 }
 
 /**
- * Roczne rozliczenie zdrowotnej ryczałtowca: należna (tier × 12) vs zapłacona.
+ * Roczne rozliczenie zdrowotnej ryczałtowca: należna (9% podstawy rocznej) vs zapłacona.
  * Dodatnia różnica = dopłata (DRA za kwiecień do 20 V), ujemna = wniosek o zwrot do 1 VI.
  */
 export function rozliczenieZdrowotnejRyczalt(
   przychodRoczny: number,
   spoleczneRoczne: number,
   zaplacone: number,
+  rok = RATES_2026.rok,
+  miesiace = 12,
 ): { miesieczna: number; naleznaRok: number; roznica: number } {
-  const miesieczna = ryczaltZdrowotna(Math.max(0, round2(przychodRoczny - spoleczneRoczne)));
-  const naleznaRok = round2(miesieczna * 12);
+  const { ryczaltZdrowotnaTiers: tiers, przecietneIvKwartal } = stawkiNaRok(rok);
+  const miesieczna = ryczaltZdrowotna(Math.max(0, round2(przychodRoczny - spoleczneRoczne)), tiers);
+  const podstawa = round2(przecietneIvKwartal * [0.6, 1, 1.8][tiers.indexOf(miesieczna)]);
+  const naleznaRok = round2(round2(podstawa * miesiace) * 0.09);
   const roznica = round2(naleznaRok - zaplacone);
   return { miesieczna, naleznaRok, roznica: roznica === 0 ? 0 : roznica };
 }

@@ -15,6 +15,8 @@ export function Ulgi({
   odliczenieRyczalt,
   spoleczneRoczne,
   zdrowotnaZapłacona,
+  rok,
+  miesiace,
 }: {
   forma: TaxForm;
   dochodSkala: number;
@@ -24,6 +26,8 @@ export function Ulgi({
   odliczenieRyczalt: number;
   spoleczneRoczne: number;
   zdrowotnaZapłacona: number;
+  rok: number;
+  miesiace: number;
 }): JSX.Element {
   const [dochodWsp, setDochodWsp] = useState(Math.max(0, Math.round(dochodSkala)));
   const [ipDochod, setIpDochod] = useState('');
@@ -47,7 +51,7 @@ export function Ulgi({
       return ryczaltPodatek(split, stawkaRyczaltu, odliczenieRyczalt);
     })()
     : null;
-  const rozl = rozliczenieZdrowotnejRyczalt(przychodRoczny, spoleczneRoczne, zdrowotnaZapłacona);
+  const rozl = rozliczenieZdrowotnejRyczalt(przychodRoczny, spoleczneRoczne, zdrowotnaZapłacona, rok, miesiace);
 
   return (
     <div className="card">
@@ -101,8 +105,8 @@ export function Ulgi({
               </div>
             )}
             <div className="muted" style={{ marginTop: 6 }}>
-              Rozliczenie zdrowotnej: tier {fmtMoney(rozl.miesieczna)}/mies. • należna {fmtMoney(rozl.naleznaRok)} •{' '}
-              {rozl.roznica > 0 ? <>dopłata <b>{fmtMoney(rozl.roznica)}</b> (DRA za IV do 20 V)</> : rozl.roznica < 0 ? <>nadpłata {fmtMoney(-rozl.roznica)} (wniosek o zwrot do 1 VI)</> : 'na zero'}
+              Rozliczenie zdrowotnej za {miesiace} mies.: próg {fmtMoney(rozl.miesieczna)}/mies. • należna {fmtMoney(rozl.naleznaRok)} •{' '}
+              {rozl.roznica > 0 ? <>dopłata <b>{fmtMoney(rozl.roznica)}</b> (DRA za IV do 20 V)</> : rozl.roznica <= -1 ? <>nadpłata {fmtMoney(-rozl.roznica)} (wniosek o zwrot do 1 VI)</> : 'na zero'}
             </div>
           </div>
         )}

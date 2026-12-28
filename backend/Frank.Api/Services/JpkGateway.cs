@@ -31,7 +31,7 @@ public sealed class JpkGateway
     public sealed record Wynik(string ReferenceNumber, int KodStatusu, string Opis, string? Upo);
 
     public async Task<Wynik> Wyslij(string srodowisko, string jpkXml, string formCode,
-        string schemaVersion, DaneAutoryzujace auth, CancellationToken ct = default)
+        string schemaVersion, DaneAutoryzujace auth, Func<string, Task>? poPrzyjeciu = null, CancellationToken ct = default)
     {
         var xmlBytes = Encoding.UTF8.GetBytes(jpkXml);
         var authXml = Encoding.UTF8.GetBytes(ZbudujAuthData(auth));
@@ -133,24 +133,59 @@ public sealed class JpkGateway
         if (!finRes.IsSuccessStatusCode)
             throw new JpkException($"FinishUpload nieudany (HTTP {(int)finRes.StatusCode}): {Skrot(await finRes.Content.ReadAsStringAsync(ct))}");
 
-        // 6. Status → UPO (polling do ~3 min)
-        for (var i = 0; i < 36; i++)
+        if (poPrzyjeciu is not null) await poPrzyjeciu(refNum);
+
+        var ostatni = new Wynik(refNum, 0, "Dokument przekazany do MF — trwa przetwarzanie.", null);
+        try
         {
-            await Task.Delay(5000, ct);
-            using var stRes = await c.GetAsync($"/api/Storage/Status/{refNum}", ct);
-            var stText = await stRes.Content.ReadAsStringAsync(ct);
-            if (!stRes.IsSuccessStatusCode)
-                throw new JpkException($"Status nieudany (HTTP {(int)stRes.StatusCode}): {Skrot(stText)}");
-            var st = JsonDocument.Parse(stText).RootElement;
-            var kod = st.TryGetProperty("Code", out var kc)
-                ? (kc.ValueKind == JsonValueKind.Number ? kc.GetInt32() : int.TryParse(kc.GetString(), out var k2) ? k2 : 0)
-                : st.TryGetProperty("code", out var kc2) ? kc2.GetInt32() : 0;
-            var opis = st.TryGetProperty("Description", out var od) ? od.GetString() ?? "" : "";
-            var upo = st.TryGetProperty("Upo", out var uo) && uo.ValueKind == JsonValueKind.String ? uo.GetString() : null;
-            if (kod == 200) return new Wynik(refNum, kod, opis, upo);
-            if (kod is >= 400 or 300) return new Wynik(refNum, kod, $"{opis} {BledyStatusu(kod)}", upo);
+            for (var i = 0; i < 36; i++)
+            {
+                await Task.Delay(5000, ct);
+                StatusJpk st;
+                try { st = await PobierzStatus(srodowisko, refNum, ct); }
+                catch (Exception e) when (e is JpkException or HttpRequestException) { continue; }
+                ostatni = new Wynik(refNum, st.Kod, st.Opis, st.Upo);
+                if (st.Kod is 200 or >= 400) return ostatni;
+            }
         }
-        throw new JpkException("Przekroczono czas oczekiwania na UPO (sprawdź Status później).");
+        catch (OperationCanceledException) { }
+        return ostatni;
+    }
+
+    public sealed record StatusJpk(int Kod, string Opis, string? Upo);
+
+    public async Task<StatusJpk> PobierzStatus(string srodowisko, string refNum, CancellationToken ct = default)
+    {
+        using var c = _http.CreateClient("edokumenty");
+        c.BaseAddress = new Uri(BaseUrl(srodowisko));
+        c.Timeout = TimeSpan.FromSeconds(30);
+        string text;
+        try
+        {
+            using var res = await c.GetAsync($"/api/Storage/Status/{Uri.EscapeDataString(refNum)}", ct);
+            text = await res.Content.ReadAsStringAsync(ct);
+            if (!res.IsSuccessStatusCode)
+                throw new JpkException($"Status nieudany (HTTP {(int)res.StatusCode}): {Skrot(text)}");
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new JpkException("Bramka MF nie odpowiedziała na czas.");
+        }
+        return CzytajStatus(text);
+    }
+
+    public static StatusJpk CzytajStatus(string json)
+    {
+        JsonElement st;
+        try { st = JsonDocument.Parse(json).RootElement; }
+        catch (JsonException) { throw new JpkException($"Nieczytelna odpowiedź bramki MF: {Skrot(json)}"); }
+        JsonElement? P(string n) => st.EnumerateObject()
+            .Where(p => string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase))
+            .Select(p => (JsonElement?)p.Value).FirstOrDefault();
+        var kod = P("Code") is { } k && int.TryParse(k.ToString(), out var liczba) ? liczba : 0;
+        var opis = P("Description")?.ToString() ?? "";
+        var upo = P("Upo") is { ValueKind: JsonValueKind.String } u ? u.GetString() : null;
+        return new StatusJpk(kod, $"{opis} {BledyStatusu(kod)}".Trim(), string.IsNullOrWhiteSpace(upo) ? null : upo);
     }
 
     public static string ZbudujAuthData(DaneAutoryzujace a)

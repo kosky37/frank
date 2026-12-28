@@ -5,9 +5,9 @@ import { useSyncExternalStore } from 'react';
 
 export type Page =
   | 'pulpit' | 'sprzedaz' | 'koszty' | 'kontrahenci' | 'podatki'
-  | 'terminy' | 'integracje' | 'ustawienia';
+  | 'terminy' | 'integracje' | 'deklaracje' | 'ustawienia';
 
-const PAGES: Page[] = ['pulpit', 'sprzedaz', 'koszty', 'kontrahenci', 'podatki', 'terminy', 'integracje', 'ustawienia'];
+const PAGES: Page[] = ['pulpit', 'sprzedaz', 'koszty', 'kontrahenci', 'podatki', 'terminy', 'integracje', 'deklaracje', 'ustawienia'];
 
 export interface Route {
   page: Page;

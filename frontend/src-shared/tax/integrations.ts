@@ -449,7 +449,6 @@ export function buildKsefFA3(s: SalesInvoice, nipSprzedawcy: string): Integratio
       kodSystemowy: 'FA (3)',
       wariantFormularza: 3,
       tryb: s.trybKsef ?? 'online',
-      srodowisko: 'demo (ksef-test.mf.gov.pl)',
       naglowek: { dataWytworzenia: new Date().toISOString(), system: 'Frank-JDG' },
       podmiot1: { rola: 'Sprzedawca', nip: cyfry(nipSprzedawcy) },
       podmiot2: {
@@ -511,69 +510,5 @@ export function buildZusDraXml(
     ok: true,
     payload,
     info: 'DRA XML-ish (NRS + kod tytułu + okres) — wczytaj w Płatniku / PUE eZUS i sprawdź przed wysyłką.',
-  };
-}
-
-/** Zestawienie kontrolne do rocznego PIT (e-Deklaracje / Twój e-PIT wypełniasz w usłudze MF). */
-export function buildPitRocznyXml(
-  formularz: 'PIT-36' | 'PIT-36L' | 'PIT-28',
-  rok: string,
-  przychod: number,
-  koszty: number,
-  podatek: number,
-): string {
-  return (
-    `<?xml version="1.0" encoding="UTF-8"?>\n` +
-    `<PIT formularz="${formularz}" rok="${escXml(rok)}"><!-- zestawienie kontrolne, wysyłka w usłudze MF -->\n` +
-    `  <Przychod>${f2(przychod)}</Przychod>\n  <Koszty>${f2(koszty)}</Koszty>\n` +
-    `  <Podatek>${f2(podatek)}</Podatek>\n</PIT>`
-  );
-}
-
-export interface PitRocznyDane {
-  przychod: number;
-  koszty: number;
-  podatek: number;
-  danina?: number;
-  /** wiersze PIT/B (przychody/koszty pozarolniczej działalności) */
-  pitB?: { opis: string; przychod: number; koszty: number }[];
-  /** ulgi z PIT/O (IP Box, B+R) */
-  ulgi?: { kod: string; kwota: number }[];
-}
-
-/**
- * Rozszerzony XML rocznego PIT: nagłówek + PIT/B + PIT/O (ulgi) + PIT-DS (danina).
- * Zestawienie robocze do wklejenia w Twój e-PIT / e-Deklaracje — przed wysyłką
- * zweryfikuj z urzędowym schematem (PIT/B, PIT/O, PIT-DS).
- */
-export function buildPitRocznyXmlFull(
-  formularz: 'PIT-36' | 'PIT-36L' | 'PIT-28',
-  rok: string,
-  dane: PitRocznyDane,
-): IntegrationResult {
-  const wierszeB = (dane.pitB ?? [])
-    .map(
-      (w, i) =>
-        `    <WierszB>\n      <Lp>${i + 1}</Lp>\n` +
-        `      <Opis>${escXml(w.opis)}</Opis>\n` +
-        `      <Przychod>${f2(w.przychod)}</Przychod>\n` +
-        `      <Koszty>${f2(w.koszty)}</Koszty>\n    </WierszB>`,
-    )
-    .join('\n');
-  const wierszeO = (dane.ulgi ?? [])
-    .map((u) => `    <Ulga kod="${escXml(u.kod)}">${f2(u.kwota)}</Ulga>`)
-    .join('\n');
-  const payload =
-    `<?xml version="1.0" encoding="UTF-8"?>\n` +
-    `<PIT formularz="${formularz}" rok="${escXml(rok)}"><!-- zestawienie robocze, wysyłka aktywnie w usłudze MF -->\n` +
-    `  <Przychod>${f2(dane.przychod)}</Przychod>\n  <Koszty>${f2(dane.koszty)}</Koszty>\n` +
-    `  <Podatek>${f2(dane.podatek)}</Podatek>\n` +
-    `  <ZalacznikB>\n${wierszeB}\n  </ZalacznikB>\n` +
-    `  <ZalacznikO>\n${wierszeO}\n  </ZalacznikO>\n` +
-    `  <DaninaSolidarnosciowa>${f2(dane.danina ?? 0)}</DaninaSolidarnosciowa>\n</PIT>`;
-  return {
-    ok: true,
-    payload,
-    info: `${formularz} ${rok}: podatek ${f2(dane.podatek)} + danina ${f2(dane.danina ?? 0)}. PIT-36/36L/28 wysyłasz aktywnie (Twój e-PIT ich nie akceptuje z automatu).`,
   };
 }

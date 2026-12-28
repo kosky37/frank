@@ -1,8 +1,8 @@
 import type { CostInvoice, MonthlySums, SalesInvoice, TaxpayerSettings } from './types.js';
-import { RATES_2026 } from './rates2026.js';
+import { RATES_2026, stawkiNaRok } from './rates2026.js';
 import { aggregateMonth, mergeRyczaltSplit, ryczaltPodatek } from './pit.js';
 import { costCashOut, round2 } from './vat.js';
-import { zusMiesieczny } from './zus.js';
+import { progRyczaltuNaRok, rozliczenieZdrowotnejRyczalt, zusMiesieczny } from './zus.js';
 
 // Rozliczenie roku miesiąc po miesiącu — jedno źródło prawdy dla Pulpitu, Podatków i terminów.
 // Zaliczki PIT liczone narastająco (art. 44 ust. 3a/3f updof), zdrowotna od dochodu
@@ -14,7 +14,8 @@ export interface MiesiacRoku {
   sums: MonthlySums;
   /** przychód − koszty − społeczne (może być ujemny — strata obniża dochód narastająco) */
   dochod: number;
-  zus: { spoleczne: number; zdrowotna: number; fp: number; razem: number };
+  zus: { spoleczne: number; zdrowotna: number; zdrowotnaRoczna: number; fp: number; razem: number };
+  odliczone: { spoleczne: number; zdrowotna: number };
   /** zaliczka PIT za ten okres (0 w miesiącach 1–2 kwartału przy zaliczkach kwartalnych) */
   pit: number;
   /** VAT do zapłaty za okres po odliczeniu nadwyżki z poprzedniego okresu */
@@ -78,8 +79,68 @@ export function podatekNarastajacoSkala(dochodYtd: number, liczbaMiesiecy: numbe
   return round2(r.skalaProg * r.skalaStawka1 - r.kwotaZmniejszajaca + (d - r.skalaProg) * r.skalaStawka2);
 }
 
-function dochodMiesiaca(s: MonthlySums): number {
-  return round2(s.przychodNetto - s.kosztyNettoPit - s.zusSpoleczne);
+function maDokumenty(rok: number, sales: SalesInvoice[], costs: CostInvoice[]): boolean {
+  const pref = `${rok}-`;
+  return sales.some((s) => s.dataSprzedazy.startsWith(pref)) || costs.some((c) => c.dataKsiegowania.startsWith(pref));
+}
+
+function przychodNieznany(rok: number, sales: SalesInvoice[], costs: CostInvoice[]): boolean {
+  return !maDokumenty(rok, sales, costs) && sales.some((s) => s.dataSprzedazy > `${rok}-12-31`);
+}
+
+interface PoprzedniRok {
+  grudzien: { spoleczne: number; zdrowotna: number };
+  doplataZdrowotnej: number;
+}
+
+function poprzedniRok(
+  rok: number,
+  sales: SalesInvoice[],
+  costs: CostInvoice[],
+  settings: TaxpayerSettings,
+  dzisISO: string,
+  zagniezdzony: boolean,
+): PoprzedniRok {
+  const poprz = rok - 1;
+  const grudzienKlucz = ym(poprz, 12);
+  const start = settings.dataRozpoczeciaDzialalnosci ?? '';
+  const istnial = !/^\d{4}-\d{2}/.test(start) || start.slice(0, 7) <= grudzienKlucz;
+  const recznaDoplata =
+    settings.zdrowotnaDoplataRok === poprz && typeof settings.zdrowotnaDoplataRoczna === 'number'
+      ? Math.max(0, round2(settings.zdrowotnaDoplataRoczna))
+      : undefined;
+  if (!istnial) return { grudzien: { spoleczne: 0, zdrowotna: 0 }, doplataZdrowotnej: recznaDoplata ?? 0 };
+
+  const ledger = !zagniezdzony && maDokumenty(poprz, sales, costs)
+    ? rozliczenieRoku(poprz, sales, costs, settings, dzisISO, { zagniezdzony: true })
+    : undefined;
+  const grudzienLedger = ledger?.miesiace.find((m) => m.miesiac === grudzienKlucz);
+
+  let grudzien: PoprzedniRok['grudzien'];
+  if (grudzienLedger) {
+    grudzien = { spoleczne: grudzienLedger.zus.spoleczne, zdrowotna: grudzienLedger.zus.zdrowotna };
+  } else {
+    const z = zusMiesieczny(settings, undefined, undefined, grudzienKlucz);
+    const zdrowotna = settings.formaOpodatkowania === 'ryczalt'
+      ? progRyczaltuNaRok(settings.zusZdrowotnaMies, poprz)
+      : stawkiNaRok(poprz).zusZdrowotnaMinLiniowy;
+    grudzien = { spoleczne: z.spoleczne, zdrowotna };
+  }
+
+  let doplataZdrowotnej = recznaDoplata ?? 0;
+  if (recznaDoplata === undefined && settings.formaOpodatkowania === 'ryczalt' && ledger && grudzienLedger) {
+    doplataZdrowotnej = Math.max(
+      0,
+      rozliczenieZdrowotnejRyczalt(
+        ledger.przychod,
+        round2(ledger.miesiace.reduce((a, m) => a + m.odliczone.spoleczne, 0)),
+        ledger.zusZdrowotna,
+        poprz,
+        ledger.miesiace.length,
+      ).roznica,
+    );
+  }
+  return { grudzien, doplataZdrowotnej };
 }
 
 export function rozliczenieRoku(
@@ -88,6 +149,7 @@ export function rozliczenieRoku(
   costs: CostInvoice[],
   settings: TaxpayerSettings,
   dzisISO: string,
+  opcje: { zagniezdzony?: boolean } = {},
 ): RozliczenieRoku {
   const od = pierwszyMiesiacRoku(rok, settings);
   const startRok = Number((settings.dataRozpoczeciaDzialalnosci ?? '').slice(0, 4));
@@ -98,7 +160,19 @@ export function rozliczenieRoku(
   const kwartalnyVat = settings.okresVat === 'kwartalny';
 
   // dochód z grudnia poprzedniego roku → zdrowotna za styczeń
-  let dochodPoprz = od === 1 ? Math.max(0, dochodMiesiaca(aggregateMonth(ym(rok - 1, 12), sales, costs, settings))) : 0;
+  let dochodPoprz = 0;
+  if (od === 1) {
+    const grudzien = aggregateMonth(ym(rok - 1, 12), sales, costs, settings);
+    const start = settings.dataRozpoczeciaDzialalnosci ?? '';
+    const listopad = /^\d{4}-\d{2}/.test(start) && start.slice(0, 7) > ym(rok - 1, 11)
+      ? 0
+      : aggregateMonth(ym(rok - 1, 11), sales, costs, settings).zusSpoleczne;
+    dochodPoprz = Math.max(0, round2(grudzien.przychodNetto - grudzien.kosztyNettoPit - listopad));
+  }
+  const poprz = od === 1 ? poprzedniRok(rok, sales, costs, settings, dzisISO, opcje.zagniezdzony === true) : undefined;
+  let doOdliczeniaSpol = poprz?.grudzien.spoleczne ?? 0;
+  let doOdliczeniaZdr = poprz?.grudzien.zdrowotna ?? 0;
+  const doplataZdrowotnej = poprz?.doplataZdrowotnej ?? 0;
   let przychodYtd = 0;
   let spolYtd = 0;
   let zdrYtd = 0;
@@ -107,41 +181,52 @@ export function rozliczenieRoku(
   let vatNadwyzka = 0;
   let vatNalOkres = 0;
   let vatNalicOkres = 0;
-  const splitYtd: MonthlySums[] = [];
+  let splitOkresu: MonthlySums[] = [];
+  let odliczenieOkresu = 0;
+  let nadwyzkaOdliczen = 0;
+
+  const bezPrzychodu = przychodNieznany(rok, sales, costs);
 
   for (let m = od; m <= doM; m++) {
     const key = ym(rok, m);
     const base = aggregateMonth(key, sales, costs, settings);
     przychodYtd = round2(przychodYtd + base.przychodNetto);
-    const spolYtdPrzed = spolYtd;
+    const odlSpol = doOdliczeniaSpol;
+    const odlZdr = doOdliczeniaZdr;
+    spolYtd = round2(spolYtd + odlSpol);
+    zdrYtd = round2(zdrYtd + odlZdr);
     const z = zusMiesieczny(
       settings,
       dochodPoprz,
       base.przychodNetto,
       key,
-      settings.formaOpodatkowania === 'ryczalt' ? Math.max(0, round2(przychodYtd - spolYtdPrzed - base.zusSpoleczne)) : undefined,
+      settings.formaOpodatkowania === 'ryczalt' && !bezPrzychodu ? Math.max(0, round2(przychodYtd - spolYtd)) : undefined,
     );
+    const zdrowotnaRoczna = m === 4 ? doplataZdrowotnej : 0;
     const sums: MonthlySums = { ...base, zusSpoleczne: z.spoleczne, zusZdrowotna: z.zdrowotna };
-    const dochod = dochodMiesiaca(sums);
-    spolYtd = round2(spolYtd + z.spoleczne);
-    zdrYtd = round2(zdrYtd + z.zdrowotna);
+    const dochod = round2(base.przychodNetto - base.kosztyNettoPit - odlSpol);
     dochodYtd = round2(dochodYtd + dochod);
-    splitYtd.push(sums);
+    splitOkresu.push(sums);
+    odliczenieOkresu = round2(odliczenieOkresu + odlSpol + odlZdr * 0.5);
 
     const koniecOkresuPit = !kwartalnyPit || m % 3 === 0;
     let pit = 0;
     if (koniecOkresuPit) {
       let podatekYtd: number;
       if (settings.formaOpodatkowania === 'ryczalt') {
-        const odliczenie = round2(spolYtd + zdrYtd * 0.5);
-        const split = mergeRyczaltSplit(splitYtd);
-        podatekYtd = ryczaltPodatek(
-          split.length > 0 ? split : [{ stawka: settings.stawkaRyczaltu, przychod: przychodYtd }],
-          settings.stawkaRyczaltu,
-          odliczenie,
-        );
+        const zPozycji = mergeRyczaltSplit(splitOkresu);
+        const split = zPozycji.length > 0
+          ? zPozycji
+          : [{ stawka: settings.stawkaRyczaltu, przychod: round2(splitOkresu.reduce((a, x) => a + x.przychodNetto, 0)) }];
+        const przychodOkresu = round2(split.reduce((a, p) => a + p.przychod, 0));
+        const odliczenie = round2(odliczenieOkresu + nadwyzkaOdliczen);
+        const odliczone = Math.min(odliczenie, Math.max(0, przychodOkresu));
+        nadwyzkaOdliczen = round2(odliczenie - odliczone);
+        podatekYtd = round2(pitZaplacone + ryczaltPodatek(split, settings.stawkaRyczaltu, odliczone));
+        splitOkresu = [];
+        odliczenieOkresu = 0;
       } else if (settings.formaOpodatkowania === 'liniowy') {
-        const zdrOdl = Math.min(zdrYtd, RATES_2026.liniowyZdrowotnaLimitRoczny);
+        const zdrOdl = Math.min(zdrYtd, stawkiNaRok(rok).liniowyZdrowotnaLimitRoczny);
         podatekYtd = round2(Math.max(0, dochodYtd - zdrOdl) * RATES_2026.liniowyStawka);
       } else {
         podatekYtd = podatekNarastajacoSkala(dochodYtd, m - od + 1);
@@ -157,10 +242,10 @@ export function rozliczenieRoku(
     let vat = 0;
     if (koniecOkresuVat) {
       if (settings.vatowiec) {
-        const saldo = round2(vatNalOkres - vatNalicOkres - vatNadwyzka);
+        const saldo = Math.round(vatNalOkres) - Math.round(vatNalicOkres) - vatNadwyzka;
         // VAT do zapłaty też w pełnych złotych (P_51 w JPK)
-        vat = saldo > 0 ? Math.round(saldo) : 0;
-        vatNadwyzka = saldo < 0 ? round2(-saldo) : 0;
+        vat = saldo > 0 ? saldo : 0;
+        vatNadwyzka = saldo < 0 ? -saldo : 0;
       }
       vatNalOkres = 0;
       vatNalicOkres = 0;
@@ -170,7 +255,8 @@ export function rozliczenieRoku(
       miesiac: key,
       sums,
       dochod,
-      zus: { spoleczne: z.spoleczne, zdrowotna: z.zdrowotna, fp: z.fp, razem: z.razem },
+      zus: { spoleczne: z.spoleczne, zdrowotna: z.zdrowotna, zdrowotnaRoczna, fp: z.fp, razem: round2(z.razem + zdrowotnaRoczna) },
+      odliczone: { spoleczne: odlSpol, zdrowotna: odlZdr },
       pit,
       vat,
       vatNadwyzka,
@@ -178,6 +264,8 @@ export function rozliczenieRoku(
       koniecOkresuVat,
     });
     dochodPoprz = Math.max(0, dochod);
+    doOdliczeniaSpol = z.spoleczne;
+    doOdliczeniaZdr = round2(z.zdrowotna + zdrowotnaRoczna);
   }
 
   const sum = (f: (x: MiesiacRoku) => number): number => round2(out.reduce((a, x) => a + f(x), 0));

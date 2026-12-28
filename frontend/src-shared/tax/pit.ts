@@ -1,7 +1,11 @@
 import type { CostInvoice, MonthlySums, SalesInvoice, TaxpayerSettings } from './types.js';
-import { DEFAULT_SETTINGS, RATES_2026 } from './rates2026.js';
+import { DEFAULT_SETTINGS, RATES_2026, stawkiMiesiaca, stawkiNaRok } from './rates2026.js';
 import { deductibleCostPit, deductibleVatCost, kursFaktury, round2, salesVatPln } from './vat.js';
-import { rocznyZusForma } from './zus.js';
+import { rocznyZusForma, spoleczneNaRok } from './zus.js';
+
+function limitZdrowotnej(limit: number): string {
+  return String(limit).replace(/(\d)(\d{3})$/, '$1 $2');
+}
 
 export function monthKey(d: string): string {
   return d.slice(0, 7); // yyyy-mm-dd -> yyyy-mm
@@ -58,7 +62,7 @@ export function aggregateMonth(
     vatNalezny: round2(vatNalezny),
     vatNaliczony: round2(vatNaliczony),
     // wakacje składkowe / ulga na start: bez społecznych (zdrowotna liczona w ZUS osobno)
-    zusSpoleczne: bezSpolecznych ? 0 : settings.zusSpoleczneMies,
+    zusSpoleczne: bezSpolecznych ? 0 : spoleczneNaRok(settings, Number(miesiac.slice(0, 4))),
     zusZdrowotna: settings.zusZdrowotnaMies,
     ryczaltSplit: [...split.entries()].map(([stawka, przychod]) => ({ stawka, przychod })),
   };
@@ -123,7 +127,7 @@ export function ryczaltPodatek(
 /**
  * Miesięczna zaliczka PIT.
  * - skala: (dochód - ZUS społ.) * 12% - 1/12 kwoty zmniejszającej (32% rocznie)
- * - liniowy: (dochód - ZUS społ. - zdrowotna w limicie 14 100/rok) * 19%
+ * - liniowy: (dochód - ZUS społ. - zdrowotna w limicie rocznym) * 19%
  * - ryczałt: per stawka z pozycji, ZUS proporcjonalnie
  * Dochodowość roczna / progi rozliczane są w pitRoczny().
  */
@@ -132,7 +136,7 @@ export function pitZaliczkaMiesieczna(
   settings: TaxpayerSettings,
   odliczonaZdrowotnaNarastajaco = 0,
 ): PitResult {
-  const r = RATES_2026;
+  const r = stawkiMiesiaca(sums.miesiac);
   if (settings.formaOpodatkowania === 'ryczalt') {
     const odliczenie = round2(sums.zusSpoleczne + round2(sums.zusZdrowotna * 0.5));
     const podstawa = Math.max(0, round2(sums.przychodNetto - odliczenie));
@@ -153,12 +157,12 @@ export function pitZaliczkaMiesieczna(
   }
   const dochod = Math.max(0, round2(sums.przychodNetto - sums.kosztyNettoPit - sums.zusSpoleczne));
   if (settings.formaOpodatkowania === 'liniowy') {
-    // zdrowotna do limitu rocznego 14 100: miesięcznie min(zdr, pozostały limit)
+    // zdrowotna do limitu rocznego: miesięcznie min(zdr, pozostały limit)
     const pozostalyLimit = Math.max(0, r.liniowyZdrowotnaLimitRoczny - odliczonaZdrowotnaNarastajaco);
     const zdr = Math.min(sums.zusZdrowotna, pozostalyLimit);
     const podstawa = Math.max(0, round2(dochod - zdr));
     const podatek = round2(podstawa * r.liniowyStawka);
-    return { podstawa, podatek, efektywnaStawka: r.liniowyStawka, opis: 'Liniówka 19% od dochodu po ZUS społecznych i zdrowotnej w limicie 14 100/rok' };
+    return { podstawa, podatek, efektywnaStawka: r.liniowyStawka, opis: `Liniówka 19% od dochodu po ZUS społecznych i zdrowotnej w limicie ${limitZdrowotnej(r.liniowyZdrowotnaLimitRoczny)}/rok` };
   }
   // skala
   const miesiecznaUlga = round2(r.kwotaZmniejszajaca / 12);
@@ -172,6 +176,7 @@ export function pitZaliczkaMiesieczna(
 }
 
 export interface RocznyPitInput {
+  rok?: number;
   przychod: number;
   koszty: number;
   zusSpoleczneRok: number;
@@ -197,7 +202,7 @@ export function daninaSolidarnosciowa(dochod: number): number {
 
 /** Roczny PIT — determinuje formularz i rozlicza progi. */
 export function pitRoczny(input: RocznyPitInput): RocznyPitResult {
-  const r = RATES_2026;
+  const r = stawkiNaRok(input.rok ?? RATES_2026.rok);
   const { przychod, koszty, zusSpoleczneRok, zusZdrowotnaRok, settings, ryczaltSplit } = input;
   if (settings.formaOpodatkowania === 'ryczalt') {
     const zdrowotnaOdliczona = round2(zusZdrowotnaRok * 0.5);
@@ -229,7 +234,7 @@ export function pitRoczny(input: RocznyPitInput): RocznyPitResult {
       efektywnaStawka: r.liniowyStawka,
       skladkiOdliczone: round2(zusSpoleczneRok + zdr),
       danina: daninaSolidarnosciowa(dochod),
-      opis: 'PIT-36L: 19% flat, zdrowotna do limitu 14 100/rok',
+      opis: `PIT-36L: 19% flat, zdrowotna do limitu ${limitZdrowotnej(r.liniowyZdrowotnaLimitRoczny)}/rok`,
     };
   }
   // skala z progiem 120k
@@ -315,6 +320,7 @@ export interface PelneObciazenie {
  * ZUS liczony regułami formy: skala 9% / liniowy 4,9% / ryczałt tier — nie flat z ustawień.
  */
 export function porownajPelneObciazenie(input: {
+  rok?: number;
   przychod: number;
   koszty: number;
   zusSpoleczneMies: number;
@@ -330,8 +336,9 @@ export function porownajPelneObciazenie(input: {
   const spolRok = round2(zusSpoleczneMies * (wakacje ? Math.max(0, m - 1) : m));
   const mk = (forma: 'skala' | 'liniowy' | 'ryczalt'): PelneObciazenie => {
     const dochod = Math.max(0, round2(przychod - koszty - spolRok));
-    const zus = rocznyZusForma(forma, dochod, Math.max(0, round2(przychod - spolRok)), zusSpoleczneMies, zusFPMies, zdrowMinMies, wakacje, m);
+    const zus = rocznyZusForma(forma, dochod, Math.max(0, round2(przychod - spolRok)), zusSpoleczneMies, zusFPMies, zdrowMinMies, wakacje, m, input.rok);
     const pit = pitRoczny({
+      rok: input.rok,
       przychod,
       koszty,
       zusSpoleczneRok: zus.spoleczne,

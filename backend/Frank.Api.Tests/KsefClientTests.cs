@@ -75,7 +75,7 @@ public sealed class KsefClientTests
             if (path.EndsWith("/auth/ksef-token"))
                 return Json("""{"referenceNumber":"REF123","authenticationToken":{"token":"AT","validUntil":"2026-10-10T00:00:00Z"}}""",
                     HttpStatusCode.Accepted);
-            if (path.EndsWith("/auth/REF123"))
+            if (path.EndsWith("/auth/rev2/REF123"))
             {
                 bearerPrzyStatusie = req.Headers.Authorization?.Parameter;
                 return Json("""{"status":{"code":200,"description":"OK"}}""");

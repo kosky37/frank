@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildJpkEwp, buildJpkPkpir, buildJpkSt, buildJpkV7K, buildJpkV7M, buildKsefFA3,
-  buildPitRocznyXmlFull, czyNipPoprawny, mikrorachunek, walidujJpkV7,
+  czyNipPoprawny, mikrorachunek, walidujJpkV7,
 } from './integrations.js';
 import type { MonthlySums, SalesInvoice } from './types.js';
 
@@ -134,17 +134,6 @@ describe('Batch G: walidacja JPK, PKPIR/EWP/ST, PIT full', () => {
     const r = buildJpkSt([{ nazwa: 'Laptop', wartosc: 12000, umorzenie: 2000 }], { nip: '1111111111' });
     expect(r.payload).toContain('JPK_ST');
     expect(r.payload).toContain('<WartoscNetto>10000.00</WartoscNetto>');
-  });
-  it('PIT full: PIT/B + PIT/O + danina', () => {
-    const r = buildPitRocznyXmlFull('PIT-36L', '2026', {
-      przychod: 240000, koszty: 24000, podatek: 30000, danina: 0,
-      pitB: [{ opis: 'Usługi programistyczne', przychod: 240000, koszty: 24000 }],
-      ulgi: [{ kod: 'IP-BOX', kwota: 50000 }],
-    });
-    expect(r.ok).toBe(true);
-    for (const tag of ['formularz="PIT-36L"', '<ZalacznikB>', '<ZalacznikO>', 'IP-BOX', '<DaninaSolidarnosciowa>0.00</DaninaSolidarnosciowa>']) {
-      expect(r.payload).toContain(tag);
-    }
   });
   it('KSeF FA(3): tryb + zał. 15 + korekta w adnotacjach', () => {
     const r = buildKsefFA3({ ...sale, rodzaj: 'korygujaca', korygujeNumer: '1/01/2026', zal15: true, trybKsef: 'offline24' }, '1111111111');

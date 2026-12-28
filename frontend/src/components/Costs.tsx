@@ -5,6 +5,7 @@ import { addCost, removeCost, updateCost, uid, useStore } from '../lib/store.js'
 import { fmtMoney, formatDataPL, isValidNip, monthLabel, todayISO, vatLabel, VAT_OPTIONS } from '../lib/format.js';
 import { useRoute, useSubTab, zuzyjAkcje } from '../lib/router.js';
 import { Badge, ConfirmButton, Empty, Field, Icon, Menu, Modal, Pills, Tabs, toast } from './ui.js';
+import { wczytajZdjecie, zapiszZdjecie } from '../lib/magazyn.js';
 import { Majatek } from './Majatek.js';
 
 /** Szablony najczęstszych kosztów — otwierają formularz z wypełnioną kategorią. */
@@ -147,28 +148,6 @@ export function parseBankCsv(text: string): CsvCostRow[] {
     });
   }
   return rows;
-}
-
-const KEY_FOTO = 'frank-cost-photos';
-
-export function wczytajFotoKosztu(id: string): string | null {
-  try {
-    const mapa = JSON.parse(localStorage.getItem(KEY_FOTO) ?? '{}') as Record<string, string>;
-    return mapa[id] ?? null;
-  } catch {
-    return null;
-  }
-}
-
-export function zapiszFotoKosztu(id: string, dataUrl: string): void {
-  try {
-    const mapa = JSON.parse(localStorage.getItem(KEY_FOTO) ?? '{}') as Record<string, string>;
-    // limit ~40 zdjęć po ~200KB — localStorage ma ~5MB
-    mapa[id] = dataUrl;
-    localStorage.setItem(KEY_FOTO, JSON.stringify(mapa));
-  } catch {
-    /* ignore — za duże zdjęcie */
-  }
 }
 
 export function CostsTab(): JSX.Element {
@@ -439,14 +418,22 @@ function KosztyLista(): JSX.Element {
 }
 
 function FotoKosztu({ costId }: { costId: string }): JSX.Element {
-  const [foto, setFoto] = useState<string | null>(() => wczytajFotoKosztu(costId));
+  const [foto, setFoto] = useState<string | null>(null);
+  useEffect(() => {
+    let aktywny = true;
+    void wczytajZdjecie(costId).then((f) => {
+      if (aktywny) setFoto((obecne) => obecne ?? f);
+    });
+    return () => {
+      aktywny = false;
+    };
+  }, [costId]);
 
   function onFile(f: File): void {
     if (!f.type.startsWith('image/')) return;
     const reader = new FileReader();
     reader.onload = () => {
       const url = String(reader.result ?? '');
-      // downscale do max 1200px, by nie przepełnić localStorage
       const img = new Image();
       img.onload = () => {
         const max = 1200;
@@ -456,7 +443,7 @@ function FotoKosztu({ costId }: { costId: string }): JSX.Element {
         canvas.height = Math.round(img.height * scale);
         canvas.getContext('2d')?.drawImage(img, 0, 0, canvas.width, canvas.height);
         const small = canvas.toDataURL('image/jpeg', 0.8);
-        zapiszFotoKosztu(costId, small);
+        zapiszZdjecie(costId, small);
         setFoto(small);
       };
       img.src = url;
@@ -478,7 +465,7 @@ function FotoKosztu({ costId }: { costId: string }): JSX.Element {
           </div>
         </div>
       ) : (
-        <label className="btn secondary small" style={{ cursor: 'pointer' }} title="Zdjęcie paragonu/faktury — trzymane lokalnie w przeglądarce">
+        <label className="btn secondary small" style={{ cursor: 'pointer' }} title="Zdjęcie paragonu/faktury — zapisywane w bazie i w kopii zapasowej">
           + Dodaj zdjęcie paragonu
           <input type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) onFile(f); e.target.value = ''; }} />
         </label>
@@ -648,7 +635,7 @@ function CostModal({
         <div className="warn" style={{ marginTop: 8 }}>
           Sprzęt powyżej 10 000 zł {vatowiec ? 'netto' : 'brutto'} to środek trwały — zamiast jednorazowego kosztu wpisz go
           w zakładce „Środki trwałe i amortyzacja” (jednorazowa amortyzacja możliwa w ramach de minimis).
-          {nettoNum > 100000 && ' Dla samochodów sprawdź limit 2026: elektryczny 225 tys., <50 g CO₂ 150 tys., spalinowy 100 tys.'}
+          {nettoNum > 100000 && ' Dla samochodów sprawdź limit: elektryczny 225 tys., <50 g CO₂ 150 tys., spalinowy 100 tys.'}
         </div>
       )}
       <label className="inline">

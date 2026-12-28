@@ -1,4 +1,5 @@
 using Frank.Api.Models;
+using Frank.Api.Reference;
 
 namespace Frank.Api.Tax;
 
@@ -13,15 +14,8 @@ public static class Rates2026
     public const decimal KwotaWolna = 30000m;
     public const decimal KwotaZmniejszajaca = 3600m;
     public const decimal LiniowyStawka = 0.19m;
-    public const decimal LiniowyZdrowotnaLimitRoczny = 14100m;
     public const decimal PojazdMieszanyVat = 0.5m;
     public const decimal PojazdMieszanyPit = 0.75m;
-    public const decimal ZusZdrowotnaMinStyczen = 314.96m;
-    public const decimal ZusZdrowotnaMin = 432.54m;
-    public const decimal RyczaltZdrowotnaT1 = 498.35m;
-    public const decimal RyczaltZdrowotnaT2 = 830.58m;
-    public const decimal RyczaltZdrowotnaT3 = 1495.04m;
-    public const decimal VatLimitZwolnienia = 240000m;
     public const decimal DaninaProg = 1000000m;
     public const decimal DaninaStawka = 0.04m;
 }
@@ -171,16 +165,20 @@ public static class PitCalc
         var dochod = Math.Max(0, Money.Round2(s.PrzychodNetto - s.KosztyNettoPit - s.ZusSpoleczne));
         if (u.FormaOpodatkowania == "liniowy")
         {
-            var pozostalyLimit = Math.Max(0, Rates2026.LiniowyZdrowotnaLimitRoczny - odliczonaZdrowotnaNarastajaco);
+            var limit = Slowniki.StawkiMiesiaca(s.Miesiac).LiniowyZdrowotnaLimit;
+            var pozostalyLimit = Math.Max(0, limit - odliczonaZdrowotnaNarastajaco);
             var zdr = Math.Min(s.ZusZdrowotna, pozostalyLimit);
             var podstawaLin = Math.Max(0, Money.Round2(dochod - zdr));
             return new(podstawaLin, Money.Round2(podstawaLin * Rates2026.LiniowyStawka),
-                Rates2026.LiniowyStawka, "Liniówka 19% od dochodu po ZUS społecznych i zdrowotnej w limicie 14 100/rok");
+                Rates2026.LiniowyStawka, $"Liniówka 19% od dochodu po ZUS społecznych i zdrowotnej w limicie {FormatLimitu(limit)}/rok");
         }
         var ulga = Money.Round2(Rates2026.KwotaZmniejszajaca / 12);
         return new(dochod, Math.Max(0, Money.Round2(dochod * Rates2026.SkalaStawka1 - ulga)),
             Rates2026.SkalaStawka1, "Skala 12% (próg 32% rozliczany rocznie) minus 1/12 kwoty zmniejszającej");
     }
+
+    private static string FormatLimitu(decimal limit) =>
+        System.Text.RegularExpressions.Regex.Replace(((int)limit).ToString(), @"(\d)(\d{3})$", "$1 $2");
 
     public static decimal Danina(decimal dochod) =>
         dochod <= Rates2026.DaninaProg ? 0m : Money.Round2((dochod - Rates2026.DaninaProg) * Rates2026.DaninaStawka);
@@ -188,7 +186,7 @@ public static class PitCalc
     public static RocznyPitResult Roczny(
         decimal przychod, decimal koszty,
         decimal zusSpoleczneRok, decimal zusZdrowotnaRok, TaxpayerSettings u,
-        List<RyczaltSplit>? ryczaltSplit = null)
+        List<RyczaltSplit>? ryczaltSplit = null, int rok = 2026)
     {
         if (u.FormaOpodatkowania == "ryczalt")
         {
@@ -206,11 +204,12 @@ public static class PitCalc
         var dochod = Math.Max(0, Money.Round2(przychod - koszty - zusSpoleczneRok));
         if (u.FormaOpodatkowania == "liniowy")
         {
-            var zdr = Math.Min(zusZdrowotnaRok, Rates2026.LiniowyZdrowotnaLimitRoczny);
+            var limit = Slowniki.StawkiNaRok(rok).LiniowyZdrowotnaLimit;
+            var zdr = Math.Min(zusZdrowotnaRok, limit);
             var podstawa = Math.Max(0, Money.Round2(dochod - zdr));
             return new("PIT-36L", podstawa, Money.Round2(podstawa * Rates2026.LiniowyStawka),
                 Rates2026.LiniowyStawka, Money.Round2(zusSpoleczneRok + zdr),
-                "PIT-36L: 19% flat, zdrowotna do limitu 14 100/rok", Danina(dochod));
+                $"PIT-36L: 19% flat, zdrowotna do limitu {FormatLimitu(limit)}/rok", Danina(dochod));
         }
         decimal podatek = dochod <= Rates2026.SkalaProg
             ? Math.Max(0, Money.Round2(dochod * Rates2026.SkalaStawka1 - Rates2026.KwotaZmniejszajaca))
@@ -224,25 +223,90 @@ public static class PitCalc
 
 public static class ZusCalc
 {
-    public static decimal ZdrowotnaMin(string miesiac, decimal fallback) =>
-        miesiac.EndsWith("-01", StringComparison.Ordinal) ? Rates2026.ZusZdrowotnaMinStyczen : Math.Max(fallback, Rates2026.ZusZdrowotnaMin);
+    private static bool Rowne(decimal a, decimal b) => Math.Abs(a - b) < 0.05m;
 
-    public static decimal RyczaltZdrowotna(decimal przychodRocznyPoSpolecznych) =>
-        przychodRocznyPoSpolecznych <= 60000m ? Rates2026.RyczaltZdrowotnaT1
-        : przychodRocznyPoSpolecznych <= 300000m ? Rates2026.RyczaltZdrowotnaT2
-        : Rates2026.RyczaltZdrowotnaT3;
+    public static decimal ZdrowotnaMin(string miesiac, decimal fallback)
+    {
+        var r = Slowniki.StawkiMiesiaca(miesiac);
+        if (miesiac.EndsWith("-01", StringComparison.Ordinal)) return r.ZusZdrowotnaMinStyczen;
+        return Slowniki.Stawki.Any(t => Rowne(t.ZusZdrowotnaMin, fallback))
+            ? r.ZusZdrowotnaMin
+            : Math.Max(fallback, r.ZusZdrowotnaMin);
+    }
+
+    public static decimal RyczaltZdrowotna(decimal przychodRocznyPoSpolecznych, int rok = 2026)
+    {
+        var progi = Slowniki.StawkiNaRok(rok).RyczaltZdrowotnaTiers;
+        return przychodRocznyPoSpolecznych <= 60000m ? progi[0]
+            : przychodRocznyPoSpolecznych <= 300000m ? progi[1]
+            : progi[2];
+    }
+
+    public static decimal SpoleczneOdPodstawy(decimal podstawa, bool chorobowe) =>
+        Money.Round2(podstawa * 0.1952m) + Money.Round2(podstawa * 0.08m) + Money.Round2(podstawa * 0.0167m)
+        + (chorobowe ? Money.Round2(podstawa * 0.0245m) : 0m);
+
+    public static decimal? PodstawaSchematu(string? schemat, StawkiRoczne r) => schemat switch
+    {
+        "duzy" => Money.Round2(r.PrzecietnePrognozowane * 0.6m),
+        "preferencyjny" => r.PreferencyjnaBaza,
+        _ => null,
+    };
+
+    public static decimal SpoleczneNaRok(TaxpayerSettings u, int rok)
+    {
+        var kwota = Money.Round2(u.ZusSpoleczneMies);
+        if (PodstawaSchematu(u.ZusSchemat, Slowniki.StawkiNaRok(rok)) is not decimal cel) return kwota;
+        foreach (var r in Slowniki.Stawki)
+            foreach (var chorobowe in new[] { false, true })
+                if (Rowne(SpoleczneOdPodstawy(PodstawaSchematu(u.ZusSchemat, r)!.Value, chorobowe), u.ZusSpoleczneMies))
+                    return SpoleczneOdPodstawy(cel, chorobowe);
+        return kwota;
+    }
+
+    public static decimal FpNaRok(TaxpayerSettings u, int rok)
+    {
+        var kwota = Money.Round2(u.ZusFpMies);
+        if (u.ZusSchemat != "duzy") return kwota;
+        return Slowniki.Stawki.Any(r => Rowne(Fp(r), kwota)) ? Fp(Slowniki.StawkiNaRok(rok)) : kwota;
+
+        static decimal Fp(StawkiRoczne r)
+        {
+            var podstawa = PodstawaSchematu("duzy", r)!.Value;
+            return podstawa >= r.PlacaMinimalna ? Money.Round2(podstawa * 0.0245m) : 0m;
+        }
+    }
+
+    public static decimal ProgRyczaltuNaRok(decimal kwota, int rok)
+    {
+        foreach (var r in Slowniki.Stawki)
+        {
+            var i = Array.FindIndex(r.RyczaltZdrowotnaTiers, t => Rowne(t, kwota));
+            if (i >= 0) return Slowniki.StawkiNaRok(rok).RyczaltZdrowotnaTiers[i];
+        }
+        return Money.Round2(kwota);
+    }
+
+    public static decimal PodstawaZdrowotnej(string? forma, decimal zdrowotna, decimal dochodPoprz, string miesiac)
+    {
+        var r = Slowniki.StawkiMiesiaca(miesiac);
+        if (forma != "ryczalt")
+            return Math.Max(Money.Round2(dochodPoprz),
+                miesiac.EndsWith("-01", StringComparison.Ordinal) ? r.PodstawaZdrowotnaMinStyczen : r.PodstawaZdrowotnaMin);
+        var i = Array.FindIndex(r.RyczaltZdrowotnaTiers, t => Rowne(t, zdrowotna));
+        return i < 0
+            ? Money.Round2(zdrowotna / 0.09m)
+            : Money.Round2(r.PrzecietneIvKwartal * (i == 0 ? 0.6m : i == 1 ? 1m : 1.8m));
+    }
 
     public static ZusResult Miesieczny(TaxpayerSettings u, decimal? dochodMies = null, string miesiac = "", decimal? przychodRocznyPoSpolecznych = null)
     {
-        if (u.ZusSchemat is "start" or "ulgowy")
-        {
-            var zdr = string.IsNullOrEmpty(miesiac) ? Money.Round2(u.ZusZdrowotnaMies) : ZdrowotnaMin(miesiac, u.ZusZdrowotnaMies);
-            return new(0, zdr, 0, zdr, "Ulga na start: tylko zdrowotna (6 mies.)");
-        }
+        var start = u.ZusSchemat is "start" or "ulgowy";
         // Wakacje składkowe: zwolniony miesiąc bez społecznych i FP (zdrowotna zostaje).
         var wakacje = !string.IsNullOrEmpty(miesiac) && u.WakacjeSkladkoweMiesiac == miesiac;
-        var spoleczne = wakacje ? 0m : Money.Round2(u.ZusSpoleczneMies);
-        var fp = wakacje ? 0m : Money.Round2(u.ZusFpMies);
+        var rok = miesiac.Length >= 4 && int.TryParse(miesiac.AsSpan(0, 4), out var rokMiesiaca) ? rokMiesiaca : 0;
+        var spoleczne = wakacje || start ? 0m : rok > 0 ? SpoleczneNaRok(u, rok) : Money.Round2(u.ZusSpoleczneMies);
+        var fp = wakacje || start ? 0m : rok > 0 ? FpNaRok(u, rok) : Money.Round2(u.ZusFpMies);
         decimal zdrowotna;
         string opis;
         if (u.FormaOpodatkowania == "skala")
@@ -261,15 +325,16 @@ public static class ZusCalc
         {
             if (przychodRocznyPoSpolecznych is decimal p)
             {
-                zdrowotna = RyczaltZdrowotna(p);
-                opis = "Zdrowotna ryczałt: tier z przychodu rocznego (498/831/1495)";
+                zdrowotna = RyczaltZdrowotna(p, rok);
+                opis = $"Zdrowotna ryczałt: tier z przychodu rocznego ({string.Join('/', Slowniki.StawkiNaRok(rok).RyczaltZdrowotnaTiers.Select(t => Math.Round(t, MidpointRounding.AwayFromZero)))})";
             }
             else
             {
-                zdrowotna = Money.Round2(u.ZusZdrowotnaMies);
+                zdrowotna = rok > 0 ? ProgRyczaltuNaRok(u.ZusZdrowotnaMies, rok) : Money.Round2(u.ZusZdrowotnaMies);
                 opis = "Zdrowotna ryczałt: wg przedziału przychodu (wartość z Ustawień)";
             }
         }
+        if (start) opis = $"Ulga na start: tylko zdrowotna (6 mies.). {opis}";
         if (wakacje) opis += " + wakacje składkowe";
         return new(spoleczne, zdrowotna, fp, Money.Round2(spoleczne + zdrowotna + fp), opis);
     }
@@ -312,7 +377,9 @@ public static class TaxAggregator
         }
         // Wakacje składkowe / ulga na start: bez społecznych w podstawie PIT.
         var bezSpol = u.WakacjeSkladkoweMiesiac == miesiac || u.ZusSchemat is "start" or "ulgowy";
-        var spol = bezSpol ? 0m : u.ZusSpoleczneMies;
+        var spol = bezSpol ? 0m
+            : miesiac.Length >= 4 && int.TryParse(miesiac.AsSpan(0, 4), out var rok) ? ZusCalc.SpoleczneNaRok(u, rok)
+            : u.ZusSpoleczneMies;
         return new(miesiac,
             Money.Round2(przychod), Money.Round2(koszty),
             Money.Round2(vatNalezny), Money.Round2(vatNaliczony),

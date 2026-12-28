@@ -2,6 +2,94 @@ UNRESOLVED:
 
 RESOLVED:
 
+Zapis do bazy tuż po wysyłce do urzędu czasem kończył się błędem 500 (2026-12-28):
+
+- „database is locked”: SQLite nie czekał, gdy inne żądanie akurat czytało bazę, więc numer referencyjny przyjętego
+  zeznania mógł się nie zapisać (wpis zostawał ze stanem „nie wiadomo”, druga wysyłka była zablokowana).
+- Fix: `CzekajNaBaze` ustawia `busy_timeout` na każdym połączeniu. Wykrył to test `Wyslij_PodwojneKlikniecie_WysylaRaz`.
+
+Plik DRA (KEDU) różnił się od deklaracji przyjętych przez ZUS (2026-12-28), wykryte przy porównaniu z plikami z iFirma:
+
+- Format: Frank tworzył KEDU 5.6, a od 25.04.2026 obowiązuje schemat 5.7 (`kedu_5_7.xsd` z BIP ZUS).
+- Składki osoby płacącej za siebie szły do kolumny „płatnik” (IV p7–p9, p25–p27; VI p1). Według poradnika ZUS to kolumna
+  „ubezpieczony” (IV p4–p6, p22–p24; VI p2).
+- Kod terminu był 1 (jednostki budżetowe), a dla przedsiębiorcy jest 6 (do 20. dnia).
+- Przychód ryczałtowca (XI p13) był brutto, a ma być po odjęciu zapłaconych składek społecznych.
+- Brakowało bloku XII. DRA za kwiecień ma teraz roczne rozliczenie zdrowotnej: na ryczałcie wyliczone z faktur poprzedniego
+  roku, w innych przypadkach do wpisania. Dopłata wchodzi do zdrowotnej i do kwoty do zapłaty.
+- Doszły data wypełnienia oraz opcjonalny PESEL z datą urodzenia (pole w panelu eksportu, nie zapisuje się w Ustawieniach).
+- Miesiąc wakacji składkowych wymaga DRA i raportu RCA, a Frank tworzył samą DRA z błędnymi polami. Teraz tworzy oba
+  dokumenty (szczegóły w REQUESTS.md).
+- Sprawdzone na 10 przyjętych DRA (I–VI i VIII–XI 2026): kwoty i pola identyczne poza datą wypełnienia. Za kwiecień
+  dane roczne 2025 były wpisane ręcznie, bo we Franku nie ma faktur z 2025. Bloku II (dane płatnika) nie porównywano.
+  → Testy: `Kedu_PolaJakWDraPrzyjetejPrzezZus`, `Kedu_BlokXII_ZwrotNieZmieniaSkladki`, `DraZaKwiecien_RoczneRozliczenieZdrowotnej`.
+
+Stawki 2025 i podstawa zdrowotnej w DRA (2026-12-28):
+
+- Tabela 2025 miała złe kwoty: społeczne 1 773,96 zawierały już Fundusz Pracy (poprawnie 1 646,47, FP 127,49 zamiast
+  101,02). Minimalna zdrowotna za styczeń 2025 to 381,78 (było 314,96), preferencyjne społeczne 442,90 (było 456,18),
+  limit wejścia w ryczałt 8 569 200 zł (był skopiowany z 2026).
+- Podstawa zdrowotnej w KEDU była liczona wstecz z zaokrąglonej składki: na ryczałcie 9 228,67 zamiast 9 228,64,
+  a na liniowym przy minimalnej składce ok. 8 827 zamiast 4 806. Teraz ryczałt bierze 60/100/180% przeciętnego
+  wynagrodzenia, a skala i liniowy dochód poprzedniego miesiąca, nie mniej niż minimalna podstawa.
+- DRA i księga roku odejmowały inne składki społeczne (naliczone / zapłacone), więc przy progu 60 i 300 tys. mogły
+  pokazać różną zdrowotną. Teraz obie odejmują składki zapłacone (`ZusEndpoints.Podstawy` = `rok.ts`).
+- Roczna zdrowotna ryczałtu była liczona jako zaokrąglony próg × miesiące: dopłata wychodziła o 2 gr
+  inna niż w iFirma. Teraz 9% podstawy rocznej.
+- Karta „Ulgi” zawsze liczyła należną za 12 miesięcy po stawkach 2026, więc w trakcie roku i dla innych lat pokazywała
+  nieistniejącą dopłatę.
+- DRA za rok bez faktur we Franku (np. grudzień 2025) przyjmowała przychód 0 i najniższą zdrowotną 461,66. Teraz bierze
+  próg z Ustawień po stawkach tamtego roku (769,43).
+- Kod tytułu pełnego ZUS w Ustawieniach podpowiadał 01 10 (pracownik), poprawnie 05 10. Ulga na start na ryczałcie
+  brała minimalną zdrowotną liniowego zamiast progu przychodu.
+- Porównanie z iFirma (2026): PIT-28 i VAT-7K za Q1–Q3 oraz VAT naliczony I–IX identyczne.
+  → Testy: `parzystosc.json` (`rokZdrowotnej`), `ParzystoscTests.cs`, `stawki2027.test.ts`.
+
+Walidacja XSD była po cichu pomijana i pokazywała „zgodny ze schematem” (2026-12-28):
+
+- Schemat JPK_V7 nie wczytywał się („TKodKraju has already been declared” — pomocniczy schemat FA(3) był dołączany do
+  każdego dokumentu), a schematowi FA(3) brakowało 9 typów MF. Wyjątek dawał `Ok = true, Pominieta = true`.
+- Fix (`XsdWalidator.cs`): schemat pomocniczy tylko dla FA(3), uzupełnione typy w `etd-2022-01-05-brakujace.xsd`,
+  pominięta walidacja ma `Ok = false`, nieczytelny XML to zwykły błąd. Testy wymagają `Ok && !Pominieta`.
+
+Przegląd całej aplikacji (2026-12-28) — błędy znalezione i naprawione:
+
+- JPK_V7K pakował do ewidencji cały kwartał i nie miał pól P_10–P_36. Teraz wysyłka jest miesięczna: za 1. i 2. miesiąc
+  sama ewidencja, za 3. ewidencja tego miesiąca + deklaracja za kwartał.
+- UPO z KSeF nigdy się nie pobierało (odpowiedź to surowy XML, kod oczekiwał JSON).
+- Faktura odrzucona przez KSeF i tak dostawała status „W KSeF”. Teraz wraca do „Wystawiona”, a powód jest w Deklaracjach.
+- Numer referencyjny JPK przepadał, gdy MF długo nie odpowiadało. Teraz zapisuje się zaraz po przyjęciu pliku.
+- Status JPK był sprawdzany w bramce testowej także dla wysyłek produkcyjnych.
+- KEDU doliczało składkę chorobową osobom, które jej nie opłacają (suma społecznych inna niż w tabeli ZUS).
+- Token KSeF mógł zniknąć: stara karta przeglądarki zapisywała całe ustawienia, także z pustym tokenem. Teraz pełny zapis
+  nigdy nie kasuje sekretów, zmienia je tylko wyraźne „Zmień”/„Usuń”.
+- Zmiany zrobione bez połączenia ginęły przy następnym starcie, a zmiany z ostatniej chwili przy zamknięciu karty
+  → trwała kolejka `lib/kolejka.ts`.
+- Import kopii zmieniał tylko dane w przeglądarce, nie na serwerze. Pusta baza zapełniała się fakturami demo.
+- Odhaczone płatności, korekty DRA, środki trwałe, przebieg, zdjęcia kosztów i logo żyły tylko w przeglądarce → serwer.
+- Audyt zgłaszał fałszywe błędy: bramka 15 000 zł przy sprzedaży, ujemne ilości na korektach, zagraniczne NIP-y UE.
+  → Testy: `TrwaloscTests.cs`, `trwalosc.test.ts`, `batchE.test.ts`.
+
+JPK_V7: pola deklaracji (P_37, P_38, P_43, P_48, P_51…) zapisywane w groszach zamiast w złotych (2026-11-12):
+
+- `JpkV7Builder.G()` mnożył kwotę ×100, a typ MF `TKwotaC` to „wartość kwotowa wykazana w zł” (liczba całkowita).
+  Np. 14 150,24 zł VAT do zapłaty trafiało do pliku jako `<P_51>1415024</P_51>` (czyli 1 415 024 zł) zamiast `14151`.
+  XSD tego nie łapie (oba to poprawne liczby całkowite). Wykryte przy porównaniu z iFirma.
+- Fix: pola deklaracji w pełnych złotych; każde pole zaokrąglane osobno, a P_37/P_38/P_48/P_51/P_53 liczone
+  z zaokrąglonych pól (jak w e-Deklaracjach i iFirma: 14 951 − 800 = 14 151, nie round(14 150,24) = 14 150).
+  Sumy kontrolne ewidencji (`PodatekNalezny`, `PodatekNaliczony`) zostają z groszami.
+  Test `JpkV7K_DeklaracjaWPelnychZlotych`; stary test oczekiwał groszy (`460000`) — poprawiony.
+- To samo zaokrąglenie w księdze roku (`rok.ts`) — VAT na Pulpicie/w Terminach zgodny z JPK i iFirma.
+
+PIT-28 (ryczałt) różnił się od iFirma o kilkadziesiąt zł w Q1/Q2 2026 (2026-11-12):
+
+- Składki odliczane były za miesiąc przychodu, a ustawa (art. 11 ust. 1 ustawy o ryczałcie) pozwala odliczyć
+  składki **zapłacone** w danym okresie — styczeń odlicza składki za grudzień poprzedniego roku (po starych stawkach),
+  maj także dopłatę roczną zdrowotnej. Ryczałt liczony był narastająco, a zaliczka ryczałtu dotyczy tylko przychodu
+  z danego okresu (nieodliczone składki przechodzą dalej). Szczegóły i zmiany: `FEATURES.md` → Inbox.
+- Po zmianach PIT-28 za Q1–Q3 zgadza się z iFirma co do złotówki (roczną dopłatę zdrowotnej
+  wpisuje się w Ustawieniach → ZUS). Testy w `rok.test.ts`.
+
 JPK_V7 na środowisko testowe → status 419 „błąd w danych autoryzujących” mimo poprawnych danych (2026-11-11):
 
 - Struktura i szyfrowanie AuthData były poprawne (417/418 nie wystąpiły — MF odszyfrował i zwalidował

@@ -22,6 +22,9 @@ coverage/
 *.sqlite-wal
 *.db
 /data/
+**/data/backups/
+**/backups/frank-backup-*.json
+frank-backup-*.json
 .env
 .env.local
 

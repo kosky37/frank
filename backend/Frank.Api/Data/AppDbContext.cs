@@ -9,6 +9,20 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<CostInvoice> CostInvoices => Set<CostInvoice>();
     public DbSet<Contractor> Contractors => Set<Contractor>();
     public DbSet<TaxpayerSettings> Settings => Set<TaxpayerSettings>();
+    public DbSet<Wysylka> Wysylki => Set<Wysylka>();
+    public DbSet<WpisMagazynu> Magazyn => Set<WpisMagazynu>();
+    public DbSet<CertyfikatKsef> CertyfikatyKsef => Set<CertyfikatKsef>();
+
+    protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) =>
+        optionsBuilder.AddInterceptors(CzekajNaBaze.Instancja);
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Wysylka>().ToTable("Wysylki").HasKey(w => w.Id);
+        modelBuilder.Entity<WpisMagazynu>().ToTable("Magazyn").HasKey(m => m.Klucz);
+        modelBuilder.Entity<CertyfikatKsef>().ToTable("CertyfikatyKsef").HasKey(c => c.Id);
+        modelBuilder.Entity<CertyfikatKsef>().Property(c => c.Id).ValueGeneratedNever();
+    }
 
     public static string ResolveDbPath(string? dataDir, string contentRoot)
     {
@@ -40,6 +54,41 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
                 "Zrodlo" TEXT NOT NULL
             )
             """);
+        Database.ExecuteSqlRaw("""
+            CREATE TABLE IF NOT EXISTS "Wysylki" (
+                "Id" TEXT NOT NULL CONSTRAINT "PK_Wysylki" PRIMARY KEY,
+                "Typ" TEXT NOT NULL,
+                "Formularz" TEXT NOT NULL,
+                "Okres" TEXT NOT NULL,
+                "CelZlozenia" INTEGER NOT NULL,
+                "Status" TEXT NOT NULL,
+                "Zrodlo" TEXT NOT NULL,
+                "DataWyslania" TEXT NOT NULL,
+                "NumerReferencyjny" TEXT NULL,
+                "SesjaRef" TEXT NULL,
+                "DokumentId" TEXT NULL,
+                "KodStatusu" INTEGER NULL,
+                "Opis" TEXT NULL,
+                "Kwota" TEXT NULL,
+                "Upo" TEXT NULL,
+                "Xml" TEXT NULL
+            )
+            """);
+        Database.ExecuteSqlRaw("""
+            CREATE TABLE IF NOT EXISTS "Magazyn" (
+                "Klucz" TEXT NOT NULL CONSTRAINT "PK_Magazyn" PRIMARY KEY,
+                "Json" TEXT NOT NULL,
+                "Zmieniono" TEXT NOT NULL
+            )
+            """);
+        Database.ExecuteSqlRaw("""
+            CREATE TABLE IF NOT EXISTS "CertyfikatyKsef" (
+                "Id" INTEGER NOT NULL CONSTRAINT "PK_CertyfikatyKsef" PRIMARY KEY,
+                "Certyfikat" TEXT NOT NULL,
+                "Klucz" TEXT NOT NULL,
+                "Dodano" TEXT NOT NULL
+            )
+            """);
     }
 
     private static readonly (string Name, string Type, string Default)[] SettingsColumns =
@@ -53,6 +102,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         ("PkdJson", "TEXT", "'[]'"),
         ("KsefToken", "TEXT", "NULL"),
         ("KsefSrodowisko", "TEXT", "NULL"),
+        ("KsefTokenZapisano", "TEXT", "NULL"),
         ("GusApiKey", "TEXT", "NULL"),
         ("ZusNrs", "TEXT", "NULL"),
         ("EdoreczeniaAdres", "TEXT", "NULL"),
@@ -69,6 +119,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         ("AutoryzacjaNipLubPesel", "TEXT", "NULL"),
         ("AutoryzacjaPrzychod", "TEXT", "NULL"),
         ("AutoryzacjaPrzychodRok", "INTEGER", "NULL"),
+        ("ZdrowotnaDoplataRoczna", "TEXT", "NULL"),
+        ("ZdrowotnaDoplataRok", "INTEGER", "NULL"),
     ];
 
     private static readonly (string Table, string Name, string Type, string Default)[] ExtraColumns =
@@ -125,56 +177,10 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public void EnsureSeeded()
     {
         Database.EnsureCreated();
+        Database.ExecuteSqlRaw("PRAGMA journal_mode=DELETE;");
         EnsureColumns();
         if (!Settings.Any())
             Settings.Add(new TaxpayerSettings());
-        if (!SalesInvoices.Any() && !CostInvoices.Any())
-        {
-            SalesInvoices.Add(new SalesInvoice
-            {
-                Id = "demo1",
-                Numer = "1/01/2026",
-                KontrahentId = "k1",
-                KontrahentNazwa = "Acme Sp. z o.o.",
-                KontrahentNip = "5250000000",
-                KontrahentAdres = "Warszawa",
-                DataWystawienia = "2026-01-31",
-                DataSprzedazy = "2026-01-31",
-                TerminPlatnosci = "2026-02-14",
-                PozycjeJson = """[{"nazwa":"Usługi programistyczne 01/2026","ilosc":1,"cenaNetto":20000,"stawkaVat":0.23,"stawkaRyczaltu":0.12}]""",
-                Status = "wystawiona",
-                Zaplacona = true,
-            });
-            CostInvoices.AddRange(
-                new CostInvoice
-                {
-                    Id = "demo-c1",
-                    Numer = "FV/ORLEN/1",
-                    Wystawca = "Orlen",
-                    DataZakupu = "2026-01-10",
-                    DataKsiegowania = "2026-01-10",
-                    Kategoria = "paliwo",
-                    Pojazdowy = true,
-                    UzytkowaniePojazdu = "mieszany",
-                    Netto = 1000m,
-                    StawkaVat = "0.23",
-                    Opis = "paliwo — mix 50% VAT / 75% PIT",
-                },
-                new CostInvoice
-                {
-                    Id = "demo-c2",
-                    Numer = "FV/COMPUTRONIK/2",
-                    Wystawca = "Komputronik",
-                    DataZakupu = "2026-01-12",
-                    DataKsiegowania = "2026-01-12",
-                    Kategoria = "sprzet",
-                    Pojazdowy = false,
-                    UzytkowaniePojazdu = "mieszany",
-                    Netto = 5000m,
-                    StawkaVat = "0.23",
-                    Opis = "dysk SSD + RAM",
-                });
-        }
         SaveChanges();
     }
 }
