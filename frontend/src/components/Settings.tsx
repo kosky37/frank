@@ -1,17 +1,18 @@
 import { useState, type JSX } from 'react';
 import type { TaxForm } from '../../src-shared/tax/types.js';
 import { PKD, RYCZALT } from '../../src-shared/dictionaries.js';
-import { stawkiNaRok } from '../../src-shared/tax/rates2026.js';
-import { skladkiSchematu, zusKodTytulu } from '../../src-shared/tax/zus.js';
+import { TABELE_STAWEK, stawkaZRoku, stawkiNaRok, type KluczStawki } from '../../src-shared/tax/rates2026.js';
+import { pelnyZusNaRok, podstawaDuzegoZus, skladkiSchematu, spoleczneOdPodstawy, zusKodTytulu } from '../../src-shared/tax/zus.js';
 import { api } from '../lib/api.js';
 import { updateSettings, useStore } from '../lib/store.js';
-import { isValidNip } from '../lib/format.js';
-import { wczytajLogoUrl, zapiszLogoUrl } from '../lib/quickwins.js';
+import { fmtMoney, isValidNip } from '../lib/format.js';
+import { useMagazyn } from '../lib/magazyn.js';
+import { zapiszLogoUrl } from '../lib/quickwins.js';
 import { useSubTab } from '../lib/router.js';
 import { Backup } from './Backup.js';
 import { RegistrySearch } from './Contractors.js';
 import { UrzadLookup } from './UrzadLookup.js';
-import { Field, Tabs, toast } from './ui.js';
+import { Badge, Field, Tabs, toast } from './ui.js';
 
 const KODY_TYTULU = [
   { kod: '05 40', opis: 'Start (ulga 6 mies.)' },
@@ -46,7 +47,7 @@ export function SettingsTab(): JSX.Element {
           { id: 'firma', label: 'Firma i faktury' },
           { id: 'podatki', label: 'Podatki i VAT' },
           { id: 'zus', label: 'ZUS' },
-          { id: 'dane', label: 'Kopia zapasowa' },
+          { id: 'dane', label: 'Kopie zapasowe' },
         ]}
       />
       {tab === 'firma' && <FirmaUstawienia />}
@@ -59,7 +60,7 @@ export function SettingsTab(): JSX.Element {
 
 function FirmaUstawienia(): JSX.Element {
   const { settings } = useStore();
-  const [logoUrl, setLogoUrl] = useState(wczytajLogoUrl);
+  const logoUrl = useMagazyn('frank-firma-logo', '');
   const [pkdQ, setPkdQ] = useState('');
   const set = <K extends keyof typeof settings>(k: K, v: (typeof settings)[K]): void => updateSettings({ [k]: v } as Partial<typeof settings>);
   const nipWarn = settings.firmaNip && !isValidNip(settings.firmaNip) ? 'Błędna suma kontrolna NIP.' : undefined;
@@ -139,10 +140,10 @@ function FirmaUstawienia(): JSX.Element {
                 <input type="number" min={1} max={365} value={settings.terminPlatnosciDni ?? 14} onChange={(e) => set('terminPlatnosciDni', Math.max(1, Math.min(365, Number(e.target.value) || 14)))} />
               </Field>
             </div>
-            <Field label="Logo (URL obrazka)" hint="PNG/SVG w nagłówku PDF. Zapisywane tylko w tej przeglądarce.">
+            <Field label="Logo (URL obrazka)" hint="PNG/SVG w nagłówku PDF.">
               <input
                 value={logoUrl}
-                onChange={(e) => { setLogoUrl(e.target.value); zapiszLogoUrl(e.target.value); }}
+                onChange={(e) => zapiszLogoUrl(e.target.value)}
                 placeholder="https://…/logo.png"
                 inputMode="url"
               />
@@ -293,20 +294,22 @@ function PodatkiUstawienia(): JSX.Element {
   );
 }
 
+const LATA_STAWEK = TABELE_STAWEK.map((t) => t.rok);
+
 function ZusUstawienia(): JSX.Element {
   const { settings } = useStore();
-  const [rokStawek, setRokStawek] = useState(2026);
+  const [rokStawek, setRokStawek] = useState(() => Math.min(Math.max(new Date().getFullYear(), LATA_STAWEK[0]), LATA_STAWEK[LATA_STAWEK.length - 1]));
   const set = <K extends keyof typeof settings>(k: K, v: (typeof settings)[K]): void => updateSettings({ [k]: v } as Partial<typeof settings>);
   const s = stawkiNaRok(rokStawek);
+  const zRoku = (klucz: KluczStawki): JSX.Element | null => {
+    const rok = stawkaZRoku(s, klucz);
+    return rok === null ? null : <Badge tone="amber">{klucz === 'zusDuzyFP' ? 'stopa' : 'wartość'} z {rok}</Badge>;
+  };
   function zastosujStawki(): void {
     void api.stawki(rokStawek).then((x) => {
-      updateSettings({
-        zusSpoleczneMies: Number.isFinite(x.zusDuzySpoleczne) ? x.zusDuzySpoleczne : settings.zusSpoleczneMies,
-        zusZdrowotnaMies: Number.isFinite(x.zusZdrowotnaMinLiniowy) ? x.zusZdrowotnaMinLiniowy : settings.zusZdrowotnaMies,
-        zusFPMies: Number.isFinite(x.zusDuzyFP) ? x.zusDuzyFP : settings.zusFPMies,
-        zusSchemat: 'duzy',
-      });
-      toast(`Zastosowano stawki dużego ZUS na ${rokStawek}`);
+      const zmiany = pelnyZusNaRok(settings, x);
+      updateSettings(zmiany);
+      toast(`Zastosowano pełny ZUS ${rokStawek} ${zmiany.zusSpoleczneMies === x.zusDuzySpoleczne ? 'z chorobowym' : 'bez chorobowego'}`);
     }).catch(() => toast('Nie udało się pobrać stawek z API', 'err'));
   }
   return (
@@ -336,14 +339,15 @@ function ZusUstawienia(): JSX.Element {
               <input type="number" min={0} step="any" value={settings.zusFPMies} onChange={(e) => set('zusFPMies', Number(e.target.value))} />
             </Field>
           </div>
-          <WyliczenieSchematu />
+          <WyliczenieSchematu rok={rokStawek} />
           <div className="muted">
             Zdrowotna liczy się sama co miesiąc: skala 9% i liniowy 4,9% dochodu z poprzedniego miesiąca (nie mniej niż minimum),
-            ryczałt — według progu przychodu.
+            ryczałt — według progu przychodu. Kwoty pełnego i preferencyjnego ZUS przeliczają się na stawki danego roku.
           </div>
           <Field label="Wakacje składkowe" hint="Jeden miesiąc w roku bez składek społecznych i FP (zdrowotna zostaje).">
             <input type="month" value={settings.wakacjeSkladkoweMiesiac ?? ''} onChange={(e) => set('wakacjeSkladkoweMiesiac', e.target.value || undefined)} />
           </Field>
+          <DoplataZdrowotnej />
         </div>
       </div>
       <div className="stack">
@@ -360,21 +364,28 @@ function ZusUstawienia(): JSX.Element {
         <div className="card">
           <h3>Stawki na rok</h3>
           <div className="stack">
-            <div className="form-grid-2" style={{ alignItems: 'end' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(90px, 1fr) auto', gap: 12, alignItems: 'end' }}>
               <Field label="Rok">
                 <select value={rokStawek} onChange={(e) => setRokStawek(Number(e.target.value))}>
-                  {[2025, 2026].map((r) => <option key={r} value={r}>{r}</option>)}
+                  {LATA_STAWEK.map((r) => <option key={r} value={r}>{r}</option>)}
                 </select>
               </Field>
               <button className="btn secondary" onClick={zastosujStawki}>Zastosuj pełny ZUS {rokStawek}</button>
             </div>
             <dl className="dl">
-              <dt>Społeczne (pełny ZUS)</dt><dd>{s.zusDuzySpoleczne} zł</dd>
-              <dt>Fundusz Pracy</dt><dd>{s.zusDuzyFP} zł</dd>
-              <dt>Zdrowotna minimalna</dt><dd>{s.zusZdrowotnaMinLiniowy} zł</dd>
-              <dt>Limit odliczenia zdrowotnej (liniowy)</dt><dd>{s.liniowyZdrowotnaLimitRoczny} zł</dd>
-              <dt>Limit zwolnienia z VAT</dt><dd>{s.vatLimitZwolnienia} zł</dd>
+              <dt>Społeczne z chorobowym</dt><dd>{fmtMoney(s.zusDuzySpoleczne)}</dd>
+              <dt>Społeczne bez chorobowego</dt><dd>{fmtMoney(spoleczneOdPodstawy(podstawaDuzegoZus(s), false))}</dd>
+              <dt>Fundusz Pracy {zRoku('zusDuzyFP')}</dt><dd>{fmtMoney(s.zusDuzyFP)}</dd>
+              <dt>Zdrowotna minimalna za styczeń</dt><dd>{fmtMoney(s.zusZdrowotnaMinStyczen)}</dd>
+              <dt>Zdrowotna minimalna od lutego</dt><dd>{fmtMoney(s.zusZdrowotnaMinLiniowy)}</dd>
+              <dt>Zdrowotna ryczałtu do 60 tys. {zRoku('ryczaltZdrowotnaTiers')}</dt><dd>{fmtMoney(s.ryczaltZdrowotnaTiers[0])}</dd>
+              <dt>Zdrowotna ryczałtu do 300 tys. {zRoku('ryczaltZdrowotnaTiers')}</dt><dd>{fmtMoney(s.ryczaltZdrowotnaTiers[1])}</dd>
+              <dt>Zdrowotna ryczałtu ponad 300 tys. {zRoku('ryczaltZdrowotnaTiers')}</dt><dd>{fmtMoney(s.ryczaltZdrowotnaTiers[2])}</dd>
+              <dt>Limit odliczenia zdrowotnej (liniowy)</dt><dd>{fmtMoney(s.liniowyZdrowotnaLimitRoczny)}</dd>
+              <dt>Limit zwolnienia z VAT</dt><dd>{fmtMoney(s.vatLimitZwolnienia)}</dd>
+              <dt>Płaca minimalna</dt><dd>{fmtMoney(s.placaMinimalna)}</dd>
             </dl>
+            {s.nieogloszone.map((n) => <div key={n.klucz} className="field-hint">{n.opis}</div>)}
           </div>
         </div>
       </div>
@@ -383,13 +394,13 @@ function ZusUstawienia(): JSX.Element {
 }
 
 /** 1-klik: podstaw składki z wyliczenia schematu (Mały ZUS Plus pyta o śr. dochód). */
-function WyliczenieSchematu(): JSX.Element {
+function WyliczenieSchematu({ rok }: { rok: number }): JSX.Element {
   const { settings } = useStore();
   const [dochod, setDochod] = useState('');
   const maly = settings.zusSchemat === 'maly_plus' || settings.zusSchemat === 'maly';
 
   function zastosuj(): void {
-    const w = skladkiSchematu(settings.zusSchemat, Number(dochod) || 0);
+    const w = skladkiSchematu(settings.zusSchemat, Number(dochod) || 0, rok);
     updateSettings({ zusSpoleczneMies: w.spoleczne, zusFPMies: w.fp });
     toast(`${w.opis}: społeczne ${w.spoleczne.toFixed(2)} zł, FP ${w.fp.toFixed(2)} zł`);
   }
@@ -402,8 +413,38 @@ function WyliczenieSchematu(): JSX.Element {
         </Field>
       )}
       <div>
-        <button className="btn secondary small" onClick={zastosuj}>Wylicz składki dla schematu</button>
+        <button className="btn secondary small" onClick={zastosuj}>Wylicz składki dla schematu ({rok})</button>
       </div>
     </div>
+  );
+}
+
+function DoplataZdrowotnej(): JSX.Element {
+  const { settings } = useStore();
+  const rokPoprz = new Date().getFullYear() - 1;
+  const zapisana = settings.zdrowotnaDoplataRok === rokPoprz && settings.zdrowotnaDoplataRoczna != null
+    ? String(settings.zdrowotnaDoplataRoczna)
+    : '';
+  return (
+    <Field
+      label={`Dopłata zdrowotnej za ${rokPoprz} (rozliczenie roczne)`}
+      hint={`Kwota z DRA za kwiecień (płatna do 20 maja). Doliczana do składek za kwiecień i odliczana w maju. Puste: ryczałt liczy ją sam z dokumentów za ${rokPoprz}, jeśli są w aplikacji.`}
+    >
+      <input
+        type="number"
+        min={0}
+        step="any"
+        value={zapisana}
+        placeholder="np. 600"
+        onChange={(e) => {
+          const n = Number(e.target.value);
+          updateSettings(
+            e.target.value !== '' && Number.isFinite(n) && n >= 0
+              ? { zdrowotnaDoplataRoczna: n, zdrowotnaDoplataRok: rokPoprz }
+              : { zdrowotnaDoplataRoczna: null, zdrowotnaDoplataRok: null },
+          );
+        }}
+      />
+    </Field>
   );
 }

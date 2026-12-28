@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useState, type JSX } from 'react';
 import type { InvoiceItem, RodzajFaktury, SalesInvoice, TaxpayerSettings, TrybKsef, VatRate } from '../../src-shared/tax/types.js';
 import { brakKursu, salesVat, salesVatPln } from '../../src-shared/tax/vat.js';
-import { addDaysISO, fmtMoney, formatDataPL, isValidNip, monthLabel, todayISO, vatLabel, VAT_OPTIONS } from '../lib/format.js';
+import { addDaysISO, fmtMoney, fmtWaluta, formatDataPL, isValidNip, monthLabel, todayISO, vatLabel, VAT_OPTIONS } from '../lib/format.js';
+import { odmiana } from '../lib/slownie.js';
 import { RYCZALT } from '../../src-shared/dictionaries.js';
-import { addSale, removeSale, updateSale, uid, useStore } from '../lib/store.js';
-import { api, ApiError, type ContractorFull } from '../lib/api.js';
+import { addSale, removeSale, updateSale, odswiezStore, uid, useStore } from '../lib/store.js';
+import { api, bladApi, type ContractorFull } from '../lib/api.js';
+import { odswiezWysylki } from '../lib/deklaracje.js';
+import { doWyslaniaKsef, maNumerKsef, useKsef, wKsef } from '../lib/ksef.js';
 import { fakturaHtml, type Sprzedawca } from '../lib/batchE.js';
 import { brakiArt106e, budujDowodBL, danePrzelewu, dniPoTerminie, sprzedazCsv, wczytajLogoUrl } from '../lib/quickwins.js';
 import { dzienPoprzedniRoboczy, pobierzKurs } from '../lib/nbp.js';
@@ -85,7 +88,7 @@ export function sprzedawcaZUstawien(s: TaxpayerSettings): Sprzedawca {
 export function mailtoFaktury(inv: SalesInvoice, s: TaxpayerSettings): string {
   const v = salesVat(inv);
   const waluta = inv.waluta && inv.waluta !== 'PLN' ? inv.waluta : 'PLN';
-  const kwota = waluta === 'PLN' ? fmtMoney(v.brutto) : `${v.brutto.toFixed(2)} ${waluta}`;
+  const kwota = fmtWaluta(v.brutto, waluta);
   const rachunek = inv.rachunekBankowy || s.firmaRachunek;
   const body = [
     'Dzień dobry,',
@@ -276,7 +279,6 @@ export function SalesTab(): JSX.Element {
               <tbody>
                 {filtered.map((s) => {
                   const v = salesVat(s);
-                  const obca = s.waluta && s.waluta !== 'PLN';
                   const overdue = czyNieoplacona(s) && s.terminPlatnosci < dzis;
                   return (
                     <tr key={s.id} className={`clickable${otwarta?.id === s.id ? ' selected' : ''}`} onClick={() => otworz(s.id)}>
@@ -291,8 +293,8 @@ export function SalesTab(): JSX.Element {
                       <td className="hide-sm" style={{ whiteSpace: 'nowrap' }}>{formatDataPL(s.dataWystawienia)}</td>
                       <td style={{ whiteSpace: 'nowrap' }} className={overdue ? 'overdue' : ''}>{formatDataPL(s.terminPlatnosci)}</td>
                       <td className="num">
-                        <b>{obca ? `${v.brutto.toFixed(2)} ${s.waluta}` : fmtMoney(v.brutto)}</b>
-                        <span className="sub">netto {obca ? v.netto.toFixed(2) : fmtMoney(v.netto)}</span>
+                        <b>{fmtWaluta(v.brutto, s.waluta)}</b>
+                        <span className="sub">netto {fmtWaluta(v.netto, s.waluta)}</span>
                       </td>
                       <td className="hide-sm"><StatusBadge status={s.status} /></td>
                       <td>{stanPlatnosci(s, dzis)}</td>
@@ -302,9 +304,11 @@ export function SalesTab(): JSX.Element {
               </tbody>
               <tfoot>
                 <tr>
-                  <td colSpan={4}>{filtered.length} {filtered.length === 1 ? 'faktura' : 'faktur'}</td>
+                  <td colSpan={3}>{filtered.length} {odmiana(filtered.length, ['faktura', 'faktury', 'faktur'])}</td>
+                  <td className="hide-sm" />
                   <td className="num">{fmtMoney(sumaBrutto)}<span className="sub" style={{ fontWeight: 400 }}>netto {fmtMoney(sumaNetto)}</span></td>
-                  <td colSpan={2} className="hide-sm" />
+                  <td className="hide-sm" />
+                  <td />
                 </tr>
               </tfoot>
             </table>
@@ -363,17 +367,24 @@ function InvoiceDrawer({
   const sprzedawca = sprzedawcaZUstawien(settings);
   const braki = inv.rodzaj === 'proforma' ? [] : brakiArt106e(inv, sprzedawca);
   const rachunek = inv.rachunekBankowy || settings.firmaRachunek;
-  const fmt = (n: number): string => (obca ? `${n.toFixed(2)} ${inv.waluta}` : fmtMoney(n));
-  const doKsef = inv.status === 'wystawiona' && (inv.rodzaj ?? 'sprzedazy') !== 'proforma' && inv.rodzaj !== 'zaliczkowa';
+  const fmt = (n: number): string => fmtWaluta(n, inv.waluta);
+  const doKsef = doWyslaniaKsef(inv);
+  const { metoda } = useKsef();
 
   async function wyslijDoKsef(): Promise<void> {
+    if (!metoda) {
+      toast('Najpierw dodaj certyfikat albo token w e-Urząd → KSeF', 'err');
+      return;
+    }
+    if (!window.confirm(`Wysłać fakturę ${inv.numer} do KSeF? Tej operacji nie da się cofnąć.`)) return;
     setKsefBusy(true);
     try {
       const w = await api.ksef.wyslij(inv.id);
-      updateSale({ ...inv, status: 'w_ksef', ksefId: w.ksefNumber ?? w.fakturaRef ?? inv.ksefId });
       toast(w.ksefNumber ? `Wysłano do KSeF — nr ${w.ksefNumber}` : (w.info ?? 'Wysłano do KSeF'));
+      await Promise.all([odswiezStore(), odswiezWysylki()]);
     } catch (e) {
-      toast(e instanceof ApiError ? `KSeF (HTTP ${e.status}): ${e.message}` : `KSeF: ${e instanceof Error ? e.message : 'nieznany błąd'}`, 'err');
+      toast(`KSeF: ${bladApi(e)}`, 'err');
+      void Promise.all([odswiezStore(), odswiezWysylki()]).catch(() => undefined);
     } finally {
       setKsefBusy(false);
     }
@@ -389,7 +400,7 @@ function InvoiceDrawer({
       else if (w.pominieta) toast(`Pobrano FA(3); walidacja XSD pominięta: ${w.bledy.slice(0, 2).join('; ')}`, 'info');
       else toast(`FA(3) niezgodny z XSD: ${w.bledy.slice(0, 3).join('; ')}`, 'err');
     } catch (e) {
-      toast(e instanceof ApiError ? `Podgląd FA(3) (HTTP ${e.status}): ${e.message}` : `Podgląd FA(3): ${e instanceof Error ? e.message : 'błąd'}`, 'err');
+      toast(`Podgląd FA(3): ${bladApi(e)}`, 'err');
     } finally {
       setKsefBusy(false);
     }
@@ -432,7 +443,7 @@ function InvoiceDrawer({
             </>
           )}
           {doKsef && (
-            <button className="btn" disabled={ksefBusy} onClick={() => void wyslijDoKsef()} title="Wyślij jako FA(3) do KSeF (token w Ustawieniach → Integracje)">
+            <button className="btn" disabled={ksefBusy} onClick={() => void wyslijDoKsef()} title="Wyślij jako FA(3) do KSeF (logowanie: e-Urząd → KSeF)">
               <Icon name="upload" size={16} /> {ksefBusy ? 'Wysyłanie…' : 'Wyślij do KSeF'}
             </button>
           )}
@@ -444,7 +455,7 @@ function InvoiceDrawer({
                 toast(inv.zaplacona ? 'Cofnięto opłacenie' : `Faktura ${inv.numer} opłacona`);
               }}
             >
-              <Icon name={inv.zaplacona ? 'undo' : 'wallet'} size={15} /> {inv.zaplacona ? 'Cofnij opłacenie' : 'Opłacona'}
+              <Icon name={inv.zaplacona ? 'undo' : 'wallet'} size={15} /> {inv.zaplacona ? 'Cofnij opłacenie' : 'Oznacz opłaconą'}
             </button>
           )}
           <button className="btn secondary" onClick={() => drukuj()} title="W oknie drukowania wybierz „Zapisz jako PDF”">
@@ -469,7 +480,7 @@ function InvoiceDrawer({
               {
                 label: 'Usuń fakturę', icon: 'trash', danger: true, sep: true,
                 onClick: () => {
-                  const msg = inv.status === 'w_ksef'
+                  const msg = wKsef(inv)
                     ? `Faktura ${inv.numer} jest w KSeF — usunięcie z Franka NIE usuwa jej z KSeF. Usunąć lokalnie?`
                     : `Usunąć fakturę ${inv.numer}?`;
                   if (!window.confirm(msg)) return;
@@ -557,7 +568,7 @@ function InvoiceDrawer({
         <div>
           <div className="dl-title">KSeF</div>
           <dl className="dl">
-            <dt>Numer KSeF</dt><dd className="mono">{inv.ksefId ?? '—'}</dd>
+            <dt>Numer KSeF</dt><dd className="mono" style={{ overflowWrap: 'anywhere' }}>{maNumerKsef(inv) ? inv.ksefId : inv.status === 'w_ksef' ? <a href="#/deklaracje">w przetwarzaniu — sprawdź status</a> : '—'}</dd>
             <dt>Tryb</dt><dd>{inv.trybKsef ?? 'online'}</dd>
           </dl>
         </div>
@@ -728,7 +739,7 @@ function InvoiceModal({
   }
 
   const tytul = initial ? `Edycja faktury ${initial.numer}` : korekta ? `Faktura korygująca${korygujeNumer ? ` do ${korygujeNumer}` : ''}` : 'Nowa faktura';
-  const fmtW = (n: number): string => (obca ? `${n.toFixed(2)} ${waluta}` : fmtMoney(n));
+  const fmtW = (n: number): string => fmtWaluta(n, waluta);
 
   return (
     <Modal
@@ -826,7 +837,7 @@ function InvoiceModal({
           <table>
             <thead>
               <tr>
-                <th style={{ minWidth: 220 }}>Nazwa</th><th className="num">Ilość</th><th className="num">Cena netto{obca ? ` (${waluta})` : ''}</th><th>VAT</th>
+                <th style={{ minWidth: 260 }}>Nazwa</th><th className="num">Ilość</th><th className="num">Cena netto{obca ? ` (${waluta})` : ''}</th><th>VAT</th>
                 {isRyczalt && <th>Ryczałt</th>}
                 <th className="num">Wartość</th><th />
               </tr>
@@ -857,7 +868,7 @@ function InvoiceModal({
                       <select
                         value={p.stawkaRyczaltu === undefined ? '' : String(p.stawkaRyczaltu)}
                         onChange={(e) => setItem(i, { stawkaRyczaltu: e.target.value === '' ? undefined : Number(e.target.value) })}
-                        style={{ width: 120 }}
+                        style={{ width: 140 }}
                         title="Stawka ryczałtu dla pozycji (pusta = domyślna z ustawień)"
                       >
                         <option value="">domyślna ({(settings.stawkaRyczaltu * 100).toFixed(settings.stawkaRyczaltu < 0.1 ? 1 : 0)}%)</option>

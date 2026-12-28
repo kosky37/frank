@@ -3,6 +3,7 @@
 **/bin/
 **/obj/
 **/data/
+**/frank-backup-*.json
 **/*.sqlite*
 **/*.db
 .git/

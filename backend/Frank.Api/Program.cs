@@ -33,6 +33,15 @@ builder.Services.AddHttpClient("edokumenty-put", c =>
 builder.Services.AddScoped<RejestryService>();
 builder.Services.AddScoped<KsefClient>();
 builder.Services.AddScoped<JpkGateway>();
+builder.Services.AddHttpClient("edeklaracje", c =>
+{
+    c.DefaultRequestHeaders.UserAgent.ParseAdd("Frank-Ksiegowosc-JDG/0.1");
+});
+builder.Services.AddSingleton(EDeklaracjeGateway.Ustawienia.ZeSrodowiska(Environment.GetEnvironmentVariable("FRANK_EDEKLARACJE")));
+builder.Services.AddScoped<EDeklaracjeGateway>();
+builder.Services.AddSingleton(new BackupService(
+    BackupService.ResolveKatalog(Environment.GetEnvironmentVariable("FRANK_BACKUP_DIR"), dbPath)));
+builder.Services.AddHostedService<BackupHarmonogram>();
 
 var app = builder.Build();
 
@@ -54,10 +63,13 @@ if (hasWebRoot)
 }
 
 ApiEndpoints.Map(app);
-MockEndpoints.Map(app);
+NarzedziaEndpoints.Map(app);
+DaneEndpoints.Map(app);
+WysylkiEndpoints.Map(app);
 KsefEndpoints.Map(app);
 JpkEndpoints.Map(app);
 ZusEndpoints.Map(app);
+PitEndpoints.Map(app);
 
 if (hasWebRoot)
     app.MapFallbackToFile("index.html");

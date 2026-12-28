@@ -99,6 +99,7 @@ public sealed class TaxpayerSettings
     // Integracje (sekrety użytkownika; nigdy do repo)
     public string? KsefToken { get; set; }
     public string? KsefSrodowisko { get; set; }
+    public string? KsefTokenZapisano { get; set; }
     public string? GusApiKey { get; set; }
     public string? ZusNrs { get; set; }
     public string? EdoreczeniaAdres { get; set; }
@@ -112,6 +113,11 @@ public sealed class TaxpayerSettings
     public string? WlascicielNazwisko { get; set; }
     /// Data urodzenia właściciela RRRR-MM-DD (wymagana w JPK dla osoby fizycznej).
     public string? WlascicielDataUrodzenia { get; set; }
+    public string? AutoryzacjaNipLubPesel { get; set; }
+    public decimal? AutoryzacjaPrzychod { get; set; }
+    public int? AutoryzacjaPrzychodRok { get; set; }
+    public decimal? ZdrowotnaDoplataRoczna { get; set; }
+    public int? ZdrowotnaDoplataRok { get; set; }
     /// Wakacje składkowe: miesiąc yyyy-mm bez społecznych + FP (zdrowotna zostaje)
     public string? WakacjeSkladkoweMiesiac { get; set; }
     /// Rachunek firmowy drukowany na fakturach (domyślny rachunek do zapłaty)
@@ -119,6 +125,14 @@ public sealed class TaxpayerSettings
     public string? FirmaBank { get; set; }
     /// Domyślny termin płatności faktury w dniach
     public int TerminPlatnosciDni { get; set; } = 14;
+}
+
+public sealed class CertyfikatKsef
+{
+    public int Id { get; set; } = 1;
+    public string Certyfikat { get; set; } = "";
+    public string Klucz { get; set; } = "";
+    public string Dodano { get; set; } = "";
 }
 
 public sealed record InvoiceItemDto(

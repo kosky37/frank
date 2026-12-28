@@ -196,7 +196,7 @@ public sealed class TaxCalcTests
     {
         Assert.Equal(314.96m, ZusCalc.ZdrowotnaMin("2026-01", 432.54m));
         Assert.Equal(432.54m, ZusCalc.ZdrowotnaMin("2026-02", 432.54m));
-        Assert.Equal(14100m, Rates2026.LiniowyZdrowotnaLimitRoczny);
+        Assert.Equal(14100m, Frank.Api.Reference.Slowniki.StawkiNaRok(2026).LiniowyZdrowotnaLimit);
     }
 
     [Fact]
@@ -247,17 +247,10 @@ public sealed class TaxCalcTests
     }
 
     [Fact]
-    public void Slowniki_StawkiNaRok_2025vs2026()
+    public void Slowniki_StawkiNaRok_2025_2026_2027()
     {
         Assert.Equal(200000m, Frank.Api.Reference.Slowniki.StawkiNaRok(2025).VatLimitZwolnienia);
         Assert.Equal(240000m, Frank.Api.Reference.Slowniki.StawkiNaRok(2026).VatLimitZwolnienia);
-        Assert.Equal(14100m, Frank.Api.Reference.Slowniki.StawkiNaRok(2027).LiniowyZdrowotnaLimit);
-    }
-
-    [Fact]
-    public void Mock_KsefZakupy_MajaKsztaltDoImportu()
-    {
-        var f = Frank.Api.Services.MockIntegrations.PrzykladoweZakupy();
-        Assert.Equal(2, f.Length);
+        Assert.Equal(15100m, Frank.Api.Reference.Slowniki.StawkiNaRok(2027).LiniowyZdrowotnaLimit);
     }
 }

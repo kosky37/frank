@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Frank.Api.Data;
 using Frank.Api.Models;
 using Frank.Api.Reference;
@@ -19,8 +21,9 @@ public static class ApiEndpoints
             await db.SalesInvoices.FindAsync(id) is { } e ? Results.Ok(DtoMapper.ToDto(e)) : Results.NotFound());
         sales.MapPost("/", async (SalesInvoiceDto dto, AppDbContext db) =>
         {
-            var e = DtoMapper.ToEntity(dto);
-            db.SalesInvoices.Add(e);
+            var e = await db.SalesInvoices.FindAsync(dto.Id);
+            if (e is not null) DtoMapper.ApplyTo(e, dto);
+            else db.SalesInvoices.Add(e = DtoMapper.ToEntity(dto));
             await db.SaveChangesAsync();
             return Results.Created($"/api/sales/{e.Id}", DtoMapper.ToDto(e));
         });
@@ -49,8 +52,9 @@ public static class ApiEndpoints
             await db.CostInvoices.FindAsync(id) is { } e ? Results.Ok(DtoMapper.ToDto(e)) : Results.NotFound());
         costs.MapPost("/", async (CostInvoiceDto dto, AppDbContext db) =>
         {
-            var e = DtoMapper.ToEntity(dto);
-            db.CostInvoices.Add(e);
+            var e = await db.CostInvoices.FindAsync(dto.Id);
+            if (e is not null) DtoMapper.ApplyTo(e, dto);
+            else db.CostInvoices.Add(e = DtoMapper.ToEntity(dto));
             await db.SaveChangesAsync();
             return Results.Created($"/api/costs/{e.Id}", DtoMapper.ToDto(e));
         });
@@ -84,49 +88,18 @@ public static class ApiEndpoints
         app.MapPut("/api/settings", async (TaxpayerSettings input, AppDbContext db) =>
         {
             var s = await db.Settings.FindAsync(1);
-            if (s is null)
+            if (string.IsNullOrWhiteSpace(input.KsefToken)) input.KsefToken = s?.KsefToken;
+            if (string.IsNullOrWhiteSpace(input.GusApiKey)) input.GusApiKey = s?.GusApiKey;
+            return Results.Ok(await ZapiszUstawienia(db, s, input));
+        });
+        app.MapPatch("/api/settings", async (JsonObject zmiany, AppDbContext db) =>
+        {
+            var s = await db.Settings.FindAsync(1);
+            try { return Results.Ok(await ZapiszUstawienia(db, s, PolaczUstawienia(s ?? new TaxpayerSettings(), zmiany))); }
+            catch (Exception e) when (e is JsonException or InvalidOperationException)
             {
-                input.Id = 1;
-                db.Settings.Add(input);
+                return Results.BadRequest(new { code = "ZLE_DANE", message = "Nieprawidłowa wartość ustawienia." });
             }
-            else
-            {
-                s.FormaOpodatkowania = input.FormaOpodatkowania;
-                s.StawkaRyczaltu = input.StawkaRyczaltu;
-                s.Vatowiec = input.Vatowiec;
-                s.OkresVat = input.OkresVat;
-                s.ZaliczkaPit = input.ZaliczkaPit;
-                s.ZusSpoleczneMies = input.ZusSpoleczneMies;
-                s.ZusZdrowotnaMies = input.ZusZdrowotnaMies;
-                s.ZusFpMies = input.ZusFpMies;
-                s.ZusSchemat = input.ZusSchemat;
-                s.UzytkowaniePojazdu = input.UzytkowaniePojazdu;
-                s.Vat26Zgloszony = input.Vat26Zgloszony;
-                s.FirmaNazwa = input.FirmaNazwa;
-                s.FirmaNip = input.FirmaNip;
-                s.FirmaRegon = input.FirmaRegon;
-                s.FirmaAdres = input.FirmaAdres;
-                s.FirmaEmail = input.FirmaEmail;
-                s.FirmaTelefon = input.FirmaTelefon;
-                s.PkdJson = string.IsNullOrWhiteSpace(input.PkdJson) ? "[]" : input.PkdJson;
-                s.KsefToken = input.KsefToken;
-                s.KsefSrodowisko = input.KsefSrodowisko;
-                s.GusApiKey = input.GusApiKey;
-                s.ZusNrs = input.ZusNrs;
-                s.EdoreczeniaAdres = input.EdoreczeniaAdres;
-                s.ZusKodTytulu = input.ZusKodTytulu;
-                s.DataRozpoczeciaDzialalnosci = input.DataRozpoczeciaDzialalnosci;
-                s.KodUrzedu = input.KodUrzedu;
-                s.WlascicielImie = input.WlascicielImie;
-                s.WlascicielNazwisko = input.WlascicielNazwisko;
-                s.WlascicielDataUrodzenia = input.WlascicielDataUrodzenia;
-                s.WakacjeSkladkoweMiesiac = input.WakacjeSkladkoweMiesiac;
-                s.FirmaRachunek = input.FirmaRachunek;
-                s.FirmaBank = input.FirmaBank;
-                s.TerminPlatnosciDni = input.TerminPlatnosciDni is > 0 and <= 365 ? input.TerminPlatnosciDni : 14;
-            }
-            await db.SaveChangesAsync();
-            return await db.Settings.FindAsync(1);
         });
 
         app.MapGet("/api/taxes/monthly", async (string month, AppDbContext db) =>
@@ -159,8 +132,10 @@ public static class ApiEndpoints
                 .GroupBy(p => p.Stawka)
                 .Select(g => new RyczaltSplit(g.Key, Money.Round2(g.Sum(p => p.Przychod))))
                 .ToList();
+            var rok = int.TryParse(year, out var y) ? y : DateTime.Today.Year;
+            var skladki = Enumerable.Range(1, 12).Select(m => ZusCalc.Miesieczny(u, null, $"{rok:D4}-{m:D2}")).ToList();
             var roczny = PitCalc.Roczny(przychod, koszty,
-                u.ZusSpoleczneMies * 12, u.ZusZdrowotnaMies * 12, u, splitRoczny);
+                skladki.Sum(z => z.Spoleczne), skladki.Sum(z => z.Zdrowotna), u, splitRoczny, rok);
             return Results.Ok(new { miesiace = podsumowania, przychod, koszty, rocznyPit = roczny });
         });
 
@@ -181,8 +156,9 @@ public static class ApiEndpoints
             await db.Contractors.FindAsync(id) is { } e ? Results.Ok(DtoMapper.ToDto(e)) : Results.NotFound());
         kontrahenci.MapPost("/", async (ContractorDto dto, AppDbContext db) =>
         {
-            var e = DtoMapper.ToEntity(dto);
-            db.Contractors.Add(e);
+            var e = await db.Contractors.FindAsync(dto.Id);
+            if (e is not null) DtoMapper.ApplyTo(e, dto);
+            else db.Contractors.Add(e = DtoMapper.ToEntity(dto));
             await db.SaveChangesAsync();
             return Results.Created($"/api/kontrahenci/{e.Id}", DtoMapper.ToDto(e));
         });
@@ -274,6 +250,38 @@ public static class ApiEndpoints
                 return Results.Problem("Przekroczono czas oczekiwania na GUS.", statusCode: 504);
             }
         });
+    }
+
+    private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
+
+    public static TaxpayerSettings PolaczUstawienia(TaxpayerSettings obecne, JsonObject zmiany)
+    {
+        var stan = JsonSerializer.SerializeToNode(obecne, Web)!.AsObject();
+        foreach (var (pole, wartosc) in zmiany)
+            if (pole is not ("id" or "ksefTokenZapisano") && stan.ContainsKey(pole)) stan[pole] = wartosc?.DeepClone();
+        return stan.Deserialize<TaxpayerSettings>(Web)!;
+    }
+
+    private static async Task<TaxpayerSettings> ZapiszUstawienia(AppDbContext db, TaxpayerSettings? obecne, TaxpayerSettings nowe)
+    {
+        nowe.Id = 1;
+        nowe.FirmaNazwa ??= "";
+        nowe.FirmaNip ??= "";
+        nowe.FirmaRegon ??= "";
+        nowe.FirmaAdres ??= "";
+        nowe.FirmaEmail ??= "";
+        nowe.FirmaTelefon ??= "";
+        nowe.PkdJson = string.IsNullOrWhiteSpace(nowe.PkdJson) ? "[]" : nowe.PkdJson;
+        nowe.KsefToken = string.IsNullOrWhiteSpace(nowe.KsefToken) ? null : nowe.KsefToken.Trim();
+        nowe.KsefTokenZapisano = nowe.KsefToken is null ? null
+            : nowe.KsefToken == obecne?.KsefToken ? obecne.KsefTokenZapisano
+            : WysylkiEndpoints.Teraz();
+        if (nowe.ZdrowotnaDoplataRoczna is not >= 0) (nowe.ZdrowotnaDoplataRoczna, nowe.ZdrowotnaDoplataRok) = (null, null);
+        if (nowe.TerminPlatnosciDni is not (> 0 and <= 365)) nowe.TerminPlatnosciDni = 14;
+        if (obecne is null) db.Settings.Add(nowe);
+        else db.Entry(obecne).CurrentValues.SetValues(nowe);
+        await db.SaveChangesAsync();
+        return obecne ?? nowe;
     }
 
     private static string SchemasDir() =>

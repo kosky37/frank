@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState, type JSX } from 'react';
-import { initStore, useBackend, useStore } from './lib/store.js';
+import { getStore, initStore, useBackend, useStore } from './lib/store.js';
+import { useOczekujace } from './lib/kolejka.js';
+import { usePilneDeklaracje } from './lib/deklaracje.js';
 import { toggleTheme, useTheme } from './lib/theme.js';
 import { navigate, useRoute, type Page } from './lib/router.js';
 import { useZobowiazania } from './lib/rozliczenie.js';
@@ -14,6 +16,7 @@ import { TaxesTab } from './components/Taxes.js';
 import { SettingsTab } from './components/Settings.js';
 import { IntegracjeTab } from './components/Integracje.js';
 import { TerminyPage } from './components/Terminy.js';
+import { DeklaracjePage } from './components/Deklaracje.js';
 import { Icon, Toaster, type IconName } from './components/ui.js';
 import './styles.css';
 
@@ -25,6 +28,7 @@ const NAV: { id: Page; label: string; section: string; icon: IconName }[] = [
   { id: 'podatki', label: 'Podatki', section: 'Rozliczenia', icon: 'calculator' },
   { id: 'terminy', label: 'Terminy i płatności', section: 'Rozliczenia', icon: 'calendar' },
   { id: 'integracje', label: 'e-Urząd (KSeF, JPK, ZUS)', section: 'Rozliczenia', icon: 'send' },
+  { id: 'deklaracje', label: 'Deklaracje', section: 'Rozliczenia', icon: 'checkCircle' },
   { id: 'ustawienia', label: 'Ustawienia', section: 'Narzędzia', icon: 'settings' },
 ];
 
@@ -32,6 +36,7 @@ function useLiczniki(): Partial<Record<Page, { n: number; tone: 'red' | 'amber' 
   const { sales } = useStore();
   const zob = useZobowiazania();
   const odh = useOdhaczone();
+  const deklaracje = usePilneDeklaracje();
   return useMemo(() => {
     const dzis = todayISO();
     const poTerminie = sales.filter((s) => s.status !== 'robocza' && s.rodzaj !== 'proforma' && !s.zaplacona && s.terminPlatnosci < dzis).length;
@@ -40,23 +45,29 @@ function useLiczniki(): Partial<Record<Page, { n: number; tone: 'red' | 'amber' 
     const zalegle = pilne.some((z) => z.terminRoboczy < dzis);
     return {
       sprzedaz: poTerminie > 0 ? { n: poTerminie, tone: 'red' } : undefined,
+      deklaracje: deklaracje.length > 0 ? { n: deklaracje.length, tone: deklaracje.some((d) => d.termin <= dzis) ? 'red' : 'amber' } : undefined,
       terminy: pilne.length > 0 ? { n: pilne.length, tone: zalegle ? 'red' : 'amber' } : undefined,
     };
-  }, [sales, zob, odh]);
+  }, [sales, zob, odh, deklaracje]);
 }
 
 export default function App(): JSX.Element {
   const backend = useBackend();
+  const oczekujace = useOczekujace();
   const theme = useTheme();
   const route = useRoute();
   const { settings } = useStore();
   const [ready, setReady] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [onboarding, setOnboarding] = useState(() => !onboardingZakonczony());
+  const [onboarding, setOnboarding] = useState(false);
   const liczniki = useLiczniki();
 
   useEffect(() => {
-    void initStore().finally(() => setReady(true));
+    void initStore().then((stan) => {
+      const s = getStore();
+      const pusty = !s.settings.firmaNip && s.sales.length === 0 && s.costs.length === 0;
+      setOnboarding(stan === 'online' && pusty && !onboardingZakonczony());
+    }).finally(() => setReady(true));
   }, []);
   useEffect(() => {
     setMenuOpen(false);
@@ -125,9 +136,9 @@ export default function App(): JSX.Element {
             <small>{settings.firmaNip ? `NIP ${settings.firmaNip}` : 'Ustawienia → Firma'}</small>
           </a>
           <div className="sidebar-row">
-            <div className={`conn${backend === 'online' ? ' online' : ' local'}`} title={backend === 'online' ? 'Dane zapisywane w SQLite przez API .NET' : 'API niedostępne — dane tylko w przeglądarce'}>
+            <div className={`conn${backend === 'online' ? ' online' : ' local'}`} title={backend === 'online' ? 'Wszystkie zmiany są zapisane w bazie na serwerze' : 'Serwer nie odpowiada. Zmiany czekają w przeglądarce i zapiszą się same po połączeniu.'}>
               <i />
-              {backend === 'online' ? 'Zsynchronizowano' : 'Tryb lokalny'}
+              {backend !== 'online' ? (oczekujace > 0 ? `Brak połączenia • czeka: ${oczekujace}` : 'Brak połączenia') : oczekujace > 0 ? 'Zapisywanie…' : 'Zapisano'}
             </div>
             <button className="icon-btn" onClick={toggleTheme} title={theme === 'light' ? 'Tryb ciemny' : 'Tryb jasny'} aria-label="Przełącz motyw">
               <Icon name={theme === 'light' ? 'moon' : 'sun'} size={17} />
@@ -146,6 +157,7 @@ export default function App(): JSX.Element {
         {route.page === 'podatki' && <TaxesTab />}
         {route.page === 'terminy' && <TerminyPage />}
         {route.page === 'integracje' && <IntegracjeTab />}
+        {route.page === 'deklaracje' && <DeklaracjePage />}
         {route.page === 'ustawienia' && <SettingsTab />}
       </main>
       <Toaster />

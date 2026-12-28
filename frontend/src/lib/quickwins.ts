@@ -1,10 +1,11 @@
 // Szybkie wygrane (Batch F) — czyste funkcje pomocnicze UI/silnika.
-// Testowane w quickwins.test.ts. Bez zależności od DOM (localStorage tylko w logo, z guardem).
+// Testowane w quickwins.test.ts.
 
 import { stawkiNaRok } from '../../src-shared/tax/rates2026.js';
 import type { SalesInvoice } from '../../src-shared/tax/types.js';
 import { round2 } from '../../src-shared/tax/vat.js';
 import type { TerminIcs } from './batchE.js';
+import { czytajMagazyn, zapiszMagazyn } from './magazyn.js';
 
 /** Pełne doby po terminie (0 gdy brak opóźnienia lub zły format). */
 export function dniPoTerminie(terminISO: string, dzisISO?: string): number {
@@ -138,27 +139,12 @@ export function brakiArt106e(
   return braki;
 }
 
-// --- Logo firmy na wydruku (przechowywane lokalnie, nie wchodzi do API) ---
-
-const LOGO_KEY = 'frank-firma-logo';
-
 export function wczytajLogoUrl(): string {
-  try {
-    if (typeof localStorage === 'undefined') return '';
-    return localStorage.getItem(LOGO_KEY) ?? '';
-  } catch {
-    return '';
-  }
+  return czytajMagazyn('frank-firma-logo', '');
 }
 
 export function zapiszLogoUrl(url: string): void {
-  try {
-    if (typeof localStorage === 'undefined') return;
-    if (url.trim()) localStorage.setItem(LOGO_KEY, url.trim());
-    else localStorage.removeItem(LOGO_KEY);
-  } catch {
-    /* ignore */
-  }
+  zapiszMagazyn('frank-firma-logo', url.trim());
 }
 
 // --- Dowód sprawdzenia Białej Listy (>15k) + ZAW-NR ---

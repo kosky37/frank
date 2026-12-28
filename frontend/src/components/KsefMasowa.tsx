@@ -1,44 +1,37 @@
 import { useState, type JSX } from 'react';
 import type { SalesInvoice } from '../../src-shared/tax/types.js';
-import { api, ApiError } from '../lib/api.js';
-import { updateSale } from '../lib/store.js';
-
-function download(name: string, text: string): void {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([text], { type: 'text/xml;charset=utf-8' }));
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-}
-
-function bladApi(e: unknown): string {
-  if (e instanceof ApiError) return `HTTP ${e.status}: ${e.message}`;
-  return e instanceof Error ? e.message : 'Nieznany błąd';
-}
+import { api, bladApi } from '../lib/api.js';
+import { odswiezWysylki } from '../lib/deklaracje.js';
+import { doWyslaniaKsef, useKsef } from '../lib/ksef.js';
+import { monthLabel } from '../lib/format.js';
+import { pobierzPlik as download } from '../lib/http.js';
+import { odswiezStore } from '../lib/store.js';
 
 /** Masowa wysyłka miesiąca do KSeF 2.0 jednym klikiem (prawdziwe FA(3) przez backend). */
 export function KsefMasowa({ miesiac, faktury }: { miesiac: string; faktury: SalesInvoice[] }): JSX.Element {
+  const { metoda } = useKsef();
   const [busy, setBusy] = useState(false);
   const [log, setLog] = useState<string[] | null>(null);
 
-  const doWyslania = faktury.filter((f) => f.status === 'wystawiona');
+  const doWyslania = faktury.filter(doWyslaniaKsef);
 
   async function wyslij(): Promise<void> {
+    if (!window.confirm(`Wysłać do KSeF faktury: ${doWyslania.map((f) => f.numer).join(', ')}? Tej operacji nie da się cofnąć.`)) return;
     setBusy(true);
     const lines: string[] = [];
     for (const f of doWyslania) {
       const tryb = f.trybKsef ?? 'online';
       try {
         const w = await api.ksef.wyslij(f.id);
-        updateSale({ ...f, status: 'w_ksef', ksefId: w.ksefNumber ?? w.fakturaRef ?? f.ksefId });
         lines.push(
-          `${f.numer}: wysłano${w.ksefNumber ? ` (nr KSeF ${w.ksefNumber})` : ''}${tryb !== 'online' ? ` [${tryb}]` : ''}${w.info ? ` — ${w.info}` : ''}`,
+          `${f.numer}: wysłano${w.ksefNumber ? ` (nr KSeF ${w.ksefNumber})` : ''}${tryb !== 'online' ? ` [${tryb}]` : ''}${w.info && !w.ksefNumber ? ` — ${w.info}` : ''}`,
         );
       } catch (e) {
-        lines.push(`${f.numer}: BŁĄD — ${bladApi(e)} (faktura zostaje jako wystawiona)`);
+        lines.push(`${f.numer}: BŁĄD — ${bladApi(e)} `);
       }
     }
     setLog(lines);
+    await Promise.all([odswiezStore(), odswiezWysylki()]).catch(() => undefined);
     setBusy(false);
   }
 
@@ -61,19 +54,19 @@ export function KsefMasowa({ miesiac, faktury }: { miesiac: string; faktury: Sal
 
   return (
     <div className="card">
-      <h3>Wysyłka KSeF ({miesiac})</h3>
+      <h3>Faktury do wysłania — {monthLabel(miesiac)}</h3>
       <p className="muted">
-        Prawdziwa wysyłka FA(3) do KSeF 2.0 przez backend (token z Ustawień → Integracje).
-        Bez tokenu backend zwróci błąd — faktura nie zmieni statusu.
+        Faktury trafiają do KSeF od razu i są wiążące. Numery KSeF i UPO znajdziesz w zakładce Deklaracje.
       </p>
       {doWyslania.length === 0 ? (
-        <p className="muted">Brak wystawionych faktur do wysyłki w tym miesiącu.</p>
+        <p className="muted">Wszystkie faktury z tego miesiąca są już wysłane albo nie ma czego wysyłać.</p>
       ) : (
         <>
-          <p className="muted">{doWyslania.length} faktur czeka: {doWyslania.map((f) => f.numer).join(', ')}</p>
+          <p>Czeka: <b>{doWyslania.map((f) => f.numer).join(', ')}</b></p>
+          {!metoda && <div className="warn" style={{ marginBottom: 10 }}>Najpierw dodaj certyfikat albo token KSeF.</div>}
           <div className="row">
-            <button className="btn" disabled={busy} onClick={() => void wyslij()}>
-              {busy ? 'Wysyłanie…' : `Wyślij ${doWyslania.length} faktur do KSeF`}
+            <button className="btn" disabled={busy || !metoda} onClick={() => void wyslij()}>
+              {busy ? 'Wysyłanie…' : `Wyślij do KSeF (${doWyslania.length})`}
             </button>
             {doWyslania.length === 1 && (
               <button className="btn secondary" disabled={busy} onClick={() => void podglad(doWyslania[0])}>

@@ -73,23 +73,27 @@ describe('audyt przed wysyłką', () => {
     });
     expect(items.find((i) => i.id === 'duplikaty')?.status).toBe('blad');
   });
-  it('brutto >15k bez MPP i Białej Listy to blader', () => {
+  it('duża sprzedaż bez Białej Listy nie blokuje wysyłki (to obowiązek nabywcy)', () => {
     const items = audytPrzedWysylka({
       sales: [faktura()],
       settings: { ...DEFAULT_SETTINGS, firmaNip: '1111111111' },
       miesiac: '2026-01',
     });
-    const bramka = items.find((i) => i.id === 'bramka-15k');
-    expect(bramka?.status).toBe('blad');
-    expect(bramka?.opis).toContain('ZAW-NR');
+    expect(items.some((i) => i.opis.includes('Białej Listy'))).toBe(false);
   });
-  it('MPP gasi bramkę 15k', () => {
+  it('korekta z ujemną ilością i nabywca z UE nie są błędem', () => {
+    const f = faktura();
     const items = audytPrzedWysylka({
-      sales: [{ ...faktura(), mpp: true }],
+      sales: [{
+        ...f, rodzaj: 'korygujaca', korygujeNumer: '1/01/2026',
+        kontrahent: { ...f.kontrahent, nip: 'DE123456789' },
+        pozycje: f.pozycje.map((p) => ({ ...p, ilosc: -1 })),
+      }],
       settings: { ...DEFAULT_SETTINGS, firmaNip: '1111111111' },
       miesiac: '2026-01',
     });
-    expect(items.find((i) => i.id === 'bramka-15k')?.status).toBe('ok');
+    expect(items.find((i) => i.id === 'pozycje')?.status).toBe('ok');
+    expect(items.find((i) => i.id === 'nipy-nabywcow')?.status).toBe('ok');
   });
   it('pojazd 100% bez VAT-26 to blader', () => {
     const items = audytPrzedWysylka({
@@ -133,6 +137,19 @@ describe('PDF faktury', () => {
     expect(eur).toContain('EUR');
     expect(eur).toContain('VAT <b>');
     expect(eur).toContain('euro');
+  });
+  it('korekta na minus: kwota do zwrotu, ilość z przecinkiem, zaokrąglenie jak w FA(3)', () => {
+    const html = fakturaHtml(
+      { ...faktura(), rodzaj: 'korygujaca', korygujeNumer: '1/01/2026', pozycje: [{ nazwa: 'dev', ilosc: -10.25, cenaNetto: 185.5, stawkaVat: 0.23 }] },
+      { rachunek: '11222233334444555566667777' },
+    );
+    expect(html).toContain('Do zwrotu nabywcy');
+    expect(html).toContain('-10,25');
+    expect(html).toContain('-1901,38');
+    expect(html).not.toContain('Rachunek do zapłaty');
+  });
+  it('rachunek drukuje w grupach cyfr', () => {
+    expect(fakturaHtml(faktura(), { rachunek: '11222233334444555566667777' })).toContain('11 2222 3333 4444 5555 6666 7777');
   });
   it('escapuje HTML w nazwach', () => {
     const html = fakturaHtml(

@@ -2,12 +2,10 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Frank.Api.Models;
 
 namespace Frank.Api.Services;
 
-// Klient KSeF 2.0 (fa 2.8.x): token → challenge → sesja online → wysyłka FA(3) → UPO,
-// oraz odczyt metadanych faktur zakupowych. Bez podpisu kwalifikowanego:
-// użytkownik wkleja token KSeF wygenerowany przez Profil Zaufany w Aplikacji Podatnika.
 public sealed class KsefClient
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -44,8 +42,9 @@ public sealed class KsefClient
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
         req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         if (body is not null)
-            req.Content = new StringContent(JsonSerializer.Serialize(body, Json), Encoding.UTF8, "application/json");
-        using var res = await c.SendAsync(req, ct);
+            req.Content = body as HttpContent
+                ?? new StringContent(JsonSerializer.Serialize(body, Json), Encoding.UTF8, "application/json");
+        using var res = await Polacz(c, req, ct);
         var text = await res.Content.ReadAsStringAsync(ct);
         if (!res.IsSuccessStatusCode)
             throw new KsefException((int)res.StatusCode, $"KSeF {method} {path}: HTTP {(int)res.StatusCode} {Skrot(text)}");
@@ -59,6 +58,12 @@ public sealed class KsefClient
         {
             throw new KsefException((int)res.StatusCode, $"KSeF {path}: nie-JSON: {Skrot(text)}");
         }
+    }
+
+    private static async Task<HttpResponseMessage> Polacz(HttpClient c, HttpRequestMessage req, CancellationToken ct)
+    {
+        try { return await c.SendAsync(req, ct); }
+        catch (HttpRequestException) { throw new KsefException(503, "Brak połączenia z KSeF — sprawdź internet i spróbuj ponownie."); }
     }
 
     private static string Skrot(string s) => s.Length <= 400 ? s : s[..400] + "…";
@@ -122,9 +127,37 @@ public sealed class KsefClient
         return [];
     }
 
-    // ---------- uwierzytelnianie tokenem ----------
+    // ---------- uwierzytelnianie ----------
 
     public sealed record SesjaApi(string AccessToken, string RefreshToken);
+
+    public Task<SesjaApi> Zaloguj(string srodowisko, KsefPoswiadczenia p, CancellationToken ct = default)
+    {
+        var teraz = DateTimeOffset.UtcNow;
+        return p.Metoda(teraz) switch
+        {
+            "certyfikat" => ZalogujCertyfikatem(srodowisko, p.Nip, p.Certyfikat!, ct),
+            "token" => ZalogujTokenem(srodowisko, p.Nip, p.Token!, ct),
+            _ => throw new KsefException(400, p.PowodBraku(teraz)),
+        };
+    }
+
+    public async Task<SesjaApi> ZalogujCertyfikatem(string srodowisko, string nip, CertyfikatKsef certyfikat,
+        CancellationToken ct = default)
+    {
+        using var c = Client(srodowisko);
+        var ch = await Send(c, HttpMethod.Post, "/auth/challenge", new { }, ct: ct);
+        var challenge = Str(ch, "challenge");
+        if (string.IsNullOrEmpty(challenge))
+            throw new KsefException(502, "KSeF: pusty challenge.");
+        var xml = KsefCertyfikat.PodpiszXades(
+            KsefCertyfikat.ZadanieUwierzytelnienia(challenge, new string([.. nip.Where(char.IsDigit)])),
+            certyfikat, DateTimeOffset.UtcNow);
+        var auth = await Send(c, HttpMethod.Post, "/auth/xades-signature",
+            new StringContent(xml, Encoding.UTF8, "application/xml"), ct: ct);
+        return await DokonczLogowanie(c, auth,
+            "KSeF: odrzucony certyfikat (brak sesji uwierzytelniania). Sprawdź certyfikat i NIP firmy.", ct);
+    }
 
     public async Task<SesjaApi> ZalogujTokenem(string srodowisko, string nip, string tokenKsef,
         CancellationToken ct = default)
@@ -145,6 +178,12 @@ public sealed class KsefClient
             encryptedToken = enc,
             publicKeyId = keys.TokenKeyId,
         }, ct: ct);
+        return await DokonczLogowanie(c, auth,
+            "KSeF: odrzucony token (brak sesji uwierzytelniania). Sprawdź token i NIP kontekstu.", ct);
+    }
+
+    private static async Task<SesjaApi> DokonczLogowanie(HttpClient c, JsonElement auth, string odrzucono, CancellationToken ct)
+    {
         var refNum = Str(auth, "referenceNumber");
         // POST /auth/ksef-token zwraca 202 AuthenticationInitResponse, gdzie
         // authenticationToken to OBIEKT { token, validUntil } — nie płaski string.
@@ -152,12 +191,12 @@ public sealed class KsefClient
             ? at.ValueKind == JsonValueKind.Object ? Str(at, "token") : at.GetString() ?? ""
             : "";
         if (string.IsNullOrEmpty(refNum) || string.IsNullOrEmpty(authToken))
-            throw new KsefException(401, "KSeF: odrzucony token (brak sesji uwierzytelniania). Sprawdź token i NIP kontekstu.");
+            throw new KsefException(401, odrzucono);
 
         // polling statusu (zwykle 200 od razu na TEST; na DEMO/PROD bywa OCSP w tle)
         for (var i = 0; i < 12; i++)
         {
-            var st = await Send(c, HttpMethod.Get, $"/auth/{refNum}", bearer: authToken, ct: ct);
+            var st = await Send(c, HttpMethod.Get, $"/auth/rev2/{refNum}", bearer: authToken, ct: ct);
             var code = st.TryGetProperty("status", out var s) && s.TryGetProperty("code", out var cc)
                 ? cc.GetInt32() : 0;
             if (code == 200) break;
@@ -188,10 +227,12 @@ public sealed class KsefClient
 
     // ---------- wysyłka faktury ----------
 
-    public sealed record WysylkaWynik(string SesjaRef, string FakturaRef, string? KsefNumber);
+    public sealed record WysylkaWynik(string SesjaRef, string FakturaRef, string? KsefNumber, int Kod, string Opis);
+
+    public sealed record StatusFakturyKsef(int Kod, string Opis, string? KsefNumber);
 
     public async Task<WysylkaWynik> WyslijFakture(string srodowisko, SesjaApi sesja,
-        string fakturaXml, bool offline = false, CancellationToken ct = default)
+        string fakturaXml, bool offline = false, Func<string, string, Task>? poPrzyjeciu = null, CancellationToken ct = default)
     {
         using var c = Client(srodowisko);
         var keys = await PobierzKlucze(srodowisko, ct);
@@ -220,52 +261,94 @@ public sealed class KsefClient
             offlineMode = offline,
         }, bearer: sesja.AccessToken, ct: ct);
         var fakturaRef = Str(send, "referenceNumber");
-        await Send(c, HttpMethod.Post, $"/sessions/online/{sesjaRef}/close", new { }, bearer: sesja.AccessToken, ct: ct);
-        // numer KSeF pojawia się po przetworzeniu — odczytaj status faktury w sesji
-        string? ksef = null;
-        for (var i = 0; i < 10; i++)
+        if (string.IsNullOrEmpty(fakturaRef))
+            throw new KsefException(502, "KSeF: brak numeru referencyjnego faktury po wysyłce.");
+        if (poPrzyjeciu is not null) await poPrzyjeciu(sesjaRef, fakturaRef);
+        var st = new StatusFakturyKsef(100, "Przyjęto do przetworzenia.", null);
+        try
         {
-            await Task.Delay(1500, ct);
-            try
+            await Send(c, HttpMethod.Post, $"/sessions/online/{sesjaRef}/close", new { }, bearer: sesja.AccessToken, ct: ct);
+            for (var i = 0; i < 10; i++)
             {
-                var info = await Send(c, HttpMethod.Get,
-                    $"/sessions/{sesjaRef}/invoices/{fakturaRef}", bearer: sesja.AccessToken, ct: ct);
-                ksef = Str(info, "ksefNumber");
-                if (!string.IsNullOrEmpty(ksef)) break;
-                var st = info.TryGetProperty("status", out var s) ? Str(s, "code") + Str(s, "description") : "";
-                if (st.Contains("40") || st.Contains("7908")) break; // błąd przetwarzania
+                await Task.Delay(1500, ct);
+                st = await StatusFaktury(srodowisko, sesja, sesjaRef, fakturaRef, ct);
+                if (st.Kod >= 200) break;
             }
-            catch (KsefException) { break; }
         }
-        return new WysylkaWynik(sesjaRef, fakturaRef, ksef);
+        catch (Exception e) when (e is KsefException or HttpRequestException or OperationCanceledException) { }
+        return new WysylkaWynik(sesjaRef, fakturaRef, st.KsefNumber, st.Kod, st.Opis);
     }
 
-    public async Task<JsonElement> PobierzUpo(string srodowisko, SesjaApi sesja,
+    public async Task<StatusFakturyKsef> StatusFaktury(string srodowisko, SesjaApi sesja,
         string sesjaRef, string fakturaRef, CancellationToken ct = default)
     {
         using var c = Client(srodowisko);
-        return await Send(c, HttpMethod.Get,
-            $"/sessions/{sesjaRef}/invoices/{fakturaRef}/upo", bearer: sesja.AccessToken, ct: ct);
+        return CzytajStatusFaktury(await Send(c, HttpMethod.Get,
+            $"/sessions/{sesjaRef}/invoices/{fakturaRef}", bearer: sesja.AccessToken, ct: ct));
+    }
+
+    public static StatusFakturyKsef CzytajStatusFaktury(JsonElement info)
+    {
+        var numer = Str(info, "ksefNumber");
+        var kod = 100;
+        var opis = "";
+        if (info.TryGetProperty("status", out var s) && s.ValueKind == JsonValueKind.Object)
+        {
+            if (int.TryParse(Str(s, "code"), out var k)) kod = k;
+            opis = Str(s, "description");
+            if (s.TryGetProperty("details", out var d) && d.ValueKind == JsonValueKind.Array)
+            {
+                var szczegoly = string.Join("; ", d.EnumerateArray().Select(x => x.ToString()).Where(x => x.Length > 0).Take(3));
+                if (szczegoly.Length > 0) opis += " — " + szczegoly;
+            }
+        }
+        if (kod < 400 && numer.Length > 0 && numer != "null") return new StatusFakturyKsef(200, opis, numer);
+        return new StatusFakturyKsef(kod, opis, null);
+    }
+
+    public async Task<string?> PobierzUpo(string srodowisko, SesjaApi sesja,
+        string sesjaRef, string fakturaRef, CancellationToken ct = default)
+    {
+        using var c = Client(srodowisko);
+        using var req = new HttpRequestMessage(HttpMethod.Get, $"sessions/{sesjaRef}/invoices/{fakturaRef}/upo");
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", sesja.AccessToken);
+        try
+        {
+            using var res = await c.SendAsync(req, ct);
+            return res.IsSuccessStatusCode ? await res.Content.ReadAsStringAsync(ct) : null;
+        }
+        catch (Exception e) when (e is HttpRequestException or OperationCanceledException) { return null; }
     }
 
     // ---------- odczyt faktur zakupowych ----------
 
-    public async Task<JsonElement> MetadaneZakupow(string srodowisko, SesjaApi sesja,
-        DateTimeOffset od, DateTimeOffset @do, int pageSize = 50, CancellationToken ct = default)
+    public sealed record MetadaneWynik(List<JsonElement> Invoices, bool HasMore);
+
+    public async Task<MetadaneWynik> MetadaneZakupow(string srodowisko, SesjaApi sesja,
+        DateTimeOffset od, DateTimeOffset @do, int pageSize = 100, int maxStron = 20, CancellationToken ct = default)
     {
         using var c = Client(srodowisko);
-        return await Send(c, HttpMethod.Post,
-            $"/invoices/query/metadata?pageSize={pageSize}&pageOffset=0",
-            new
-            {
-                subjectType = "Subject2", // faktury, w których jestem nabywcą
-                dateRange = new
+        var wszystkie = new List<JsonElement>();
+        for (var strona = 0; strona < maxStron; strona++)
+        {
+            var doc = await Send(c, HttpMethod.Post,
+                $"/invoices/query/metadata?pageSize={pageSize}&pageOffset={strona}",
+                new
                 {
-                    dateType = "PermanentStorage",
-                    from = od.ToString("yyyy-MM-ddTHH:mm:ssZ"),
-                    to = @do.ToString("yyyy-MM-ddTHH:mm:ssZ"),
-                },
-            }, bearer: sesja.AccessToken, ct: ct);
+                    subjectType = "Subject2",
+                    dateRange = new
+                    {
+                        dateType = "PermanentStorage",
+                        from = od.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ"),
+                        to = @do.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ"),
+                    },
+                }, bearer: sesja.AccessToken, ct: ct);
+            if (doc.TryGetProperty("invoices", out var lista) && lista.ValueKind == JsonValueKind.Array)
+                wszystkie.AddRange(lista.EnumerateArray());
+            if (!doc.TryGetProperty("hasMore", out var h) || h.ValueKind != JsonValueKind.True)
+                return new MetadaneWynik(wszystkie, false);
+        }
+        return new MetadaneWynik(wszystkie, true);
     }
 
     public async Task<JsonElement> PobierzFakture(string srodowisko, SesjaApi sesja,

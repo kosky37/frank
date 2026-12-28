@@ -1,10 +1,26 @@
 import type { TaxpayerSettings } from './types.js';
 
-// Domyślne parametry 2026. Wszystko konfigurowalne w Ustawieniach.
-// Źródła: MF / ZUS / GUS na 2026 (zweryfikowane 2026-10-05, por. FEATURES.md rozdz. 3).
-// UWAGA: styczeń ma inną zdrowotną minimalną (314,96) niż II–I (432,54) — rok składkowy.
+export type KluczStawki =
+  | 'liniowyZdrowotnaLimitRoczny'
+  | 'zusDuzySpoleczne'
+  | 'zusDuzyFP'
+  | 'zusZdrowotnaMinLiniowy'
+  | 'ryczaltZdrowotnaTiers'
+  | 'vatLimitZwolnienia'
+  | 'ryczaltLimitWejscia'
+  | 'zusPreferencyjnySpoleczne'
+  | 'placaMinimalna'
+  | 'przecietnePrognozowane';
+
+export interface NieogloszonaStawka {
+  klucz: KluczStawki;
+  zRoku: number;
+  opis: string;
+}
 
 export interface Rates2026 {
+  rok: number;
+  nieogloszone: NieogloszonaStawka[];
   skalaProg: number; // 120 000
   skalaStawka1: number; // 0.12
   skalaStawka2: number; // 0.32
@@ -27,6 +43,7 @@ export interface Rates2026 {
   zusZdrowotnaMinStyczen: number; // 314,96
   /** zdrowotna ryczałt wg przychodu rocznego (przychód − społeczne): ≤60k / ≤300k / >300k */
   ryczaltZdrowotnaTiers: [number, number, number]; // [498.35, 830.58, 1495.04]
+  przecietneIvKwartal: number;
   /** limit zwolnienia podmiotowego VAT (od 1.01.2026: 240k, wcześniej 200k) */
   vatLimitZwolnienia: number;
   /** limit wejścia w ryczałt: 2M € = 8 517 200 zł */
@@ -55,6 +72,8 @@ export interface Rates2026 {
 }
 
 export const RATES_2026: Rates2026 = {
+  rok: 2026,
+  nieogloszone: [],
   skalaProg: 120000,
   skalaStawka1: 0.12,
   skalaStawka2: 0.32,
@@ -72,6 +91,7 @@ export const RATES_2026: Rates2026 = {
   zusZdrowotnaMinRyczalt: 432.54,
   zusZdrowotnaMinStyczen: 314.96,
   ryczaltZdrowotnaTiers: [498.35, 830.58, 1495.04],
+  przecietneIvKwartal: 9228.64,
   vatLimitZwolnienia: 240000,
   ryczaltLimitWejscia: 8517200,
   daninaProg: 1000000,
@@ -88,25 +108,92 @@ export const RATES_2026: Rates2026 = {
   autoCapSpalinowe: 100000,
 };
 
-/** Stawki 2025 (do porównań / korekt za rok ubiegły). Zdrowotna min 314,96 cały rok. */
 export const RATES_2025: Rates2026 = {
   ...RATES_2026,
+  rok: 2025,
   liniowyZdrowotnaLimitRoczny: 12900,
   placaMinimalna: 4666,
   przecietnePrognozowane: 8673,
   preferencyjnaBaza: 1399.8,
-  zusDuzySpoleczne: 1773.96,
-  zusDuzyFP: 101.02,
+  zusDuzySpoleczne: 1646.47,
+  zusDuzyFP: 127.49,
+  zusPreferencyjnySpoleczne: 442.9,
+  ryczaltLimitWejscia: 8569200,
   zusZdrowotnaMinLiniowy: 314.96,
   zusZdrowotnaMinRyczalt: 314.96,
-  zusZdrowotnaMinStyczen: 314.96,
+  zusZdrowotnaMinStyczen: 381.78,
   ryczaltZdrowotnaTiers: [461.66, 769.43, 1384.97],
+  przecietneIvKwartal: 8549.18,
   vatLimitZwolnienia: 200000,
 };
 
-/** Stawki na dany rok podatkowy (2025 i wcześniej → 2025, 2026+ → 2026). */
+export const RATES_2027: Rates2026 = {
+  ...RATES_2026,
+  rok: 2027,
+  liniowyZdrowotnaLimitRoczny: 15100,
+  zusDuzySpoleczne: 1904.66,
+  zusDuzyFP: 147.49,
+  zusZdrowotnaMinLiniowy: 445.5,
+  zusZdrowotnaMinRyczalt: 445.5,
+  zusZdrowotnaMinStyczen: 432.54,
+  ryczaltLimitWejscia: 8754000,
+  zusPreferencyjnySpoleczne: 469.85,
+  placaMinimalna: 4950,
+  przecietnePrognozowane: 10033,
+  preferencyjnaBaza: 1485,
+  nieogloszone: [
+    {
+      klucz: 'ryczaltZdrowotnaTiers',
+      zRoku: 2026,
+      opis: 'Zdrowotna ryczałtu: GUS ogłosi przeciętne wynagrodzenie za IV kwartał 2026 około 22 stycznia 2027; nowe kwoty obowiązują od składki za styczeń.',
+    },
+    {
+      klucz: 'zusDuzyFP',
+      zRoku: 2026,
+      opis: 'Fundusz Pracy: podstawa jest już na 2027, a stopa 2,45% z 2026, bo ustawa budżetowa na 2027 nie ukazała się jeszcze w Dzienniku Ustaw.',
+    },
+  ],
+};
+
+export const TABELE_STAWEK: readonly Rates2026[] = [RATES_2025, RATES_2026, RATES_2027];
+
+const KLUCZE_ROCZNE: readonly KluczStawki[] = [
+  'liniowyZdrowotnaLimitRoczny',
+  'zusDuzySpoleczne',
+  'zusDuzyFP',
+  'zusZdrowotnaMinLiniowy',
+  'ryczaltZdrowotnaTiers',
+  'vatLimitZwolnienia',
+  'ryczaltLimitWejscia',
+  'zusPreferencyjnySpoleczne',
+  'placaMinimalna',
+  'przecietnePrognozowane',
+];
+
 export function stawkiNaRok(rok: number): Rates2026 {
-  return rok <= 2025 ? RATES_2025 : RATES_2026;
+  if (!Number.isFinite(rok) || rok <= 0) return RATES_2026;
+  const pierwsza = TABELE_STAWEK[0];
+  const ostatnia = TABELE_STAWEK[TABELE_STAWEK.length - 1];
+  if (rok <= pierwsza.rok) return pierwsza;
+  if (rok <= ostatnia.rok) return TABELE_STAWEK.find((t) => t.rok === rok) ?? ostatnia;
+  return {
+    ...ostatnia,
+    rok,
+    zusZdrowotnaMinStyczen: rok === ostatnia.rok + 1 ? ostatnia.zusZdrowotnaMinLiniowy : ostatnia.zusZdrowotnaMinStyczen,
+    nieogloszone: KLUCZE_ROCZNE.map((klucz) => ({
+      klucz,
+      zRoku: ostatnia.nieogloszone.find((n) => n.klucz === klucz)?.zRoku ?? ostatnia.rok,
+      opis: `Brak tabeli stawek na ${rok} — uzupełnij ją po ogłoszeniu nowych kwot.`,
+    })),
+  };
+}
+
+export function stawkiMiesiaca(miesiac: string): Rates2026 {
+  return stawkiNaRok(Number(miesiac.slice(0, 4)));
+}
+
+export function stawkaZRoku(stawki: Rates2026, klucz: KluczStawki): number | null {
+  return stawki.nieogloszone.find((n) => n.klucz === klucz)?.zRoku ?? null;
 }
 
 export const DEFAULT_SETTINGS: TaxpayerSettings = {

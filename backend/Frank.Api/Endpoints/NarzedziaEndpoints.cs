@@ -4,46 +4,10 @@ using Frank.Api.Tax;
 
 namespace Frank.Api.Endpoints;
 
-// Mock bramek: KSeF / ZUS DRA / NBP / mikrorachunek (tryb demo, bez certyfikatów).
-// Wpięcie: MockEndpoints.Map(app) — dopina właściciel Program.cs.
-public static class MockEndpoints
+public static class NarzedziaEndpoints
 {
-    public sealed record KsefWyslijReq(string Numer, string NipNabywcy, decimal Netto, decimal Vat, string? Tryb = null);
-    public sealed record DraReq(string Miesiac, decimal Spoleczne, decimal Zdrowotna, string? Nrs, string? KodTytulu);
-
     public static void Map(WebApplication app)
     {
-        app.MapPost("/api/mock/ksef/wyslij", (KsefWyslijReq req) =>
-        {
-            if (string.IsNullOrWhiteSpace(req.Numer))
-                return Results.BadRequest(new { code = "BRAK_NUMERU", message = "Podaj numer faktury." });
-            return Results.Ok(new
-            {
-                ksefId = MockIntegrations.KsefFakeId(),
-                upoId = Guid.NewGuid().ToString("N"),
-                dataPrzyjecia = DateTime.UtcNow,
-                numer = req.Numer,
-                tryb = string.IsNullOrWhiteSpace(req.Tryb) ? "online" : req.Tryb,
-                info = req.Tryb is "offline24" or "awaria"
-                    ? "Tryb offline: datą faktury jest data z dokumentu (art. 106nf)."
-                    : "Przyjęto w KSeF.",
-            });
-        });
-
-        app.MapGet("/api/mock/ksef/faktury", () => Results.Ok(MockIntegrations.PrzykladoweZakupy()));
-
-        app.MapPost("/api/mock/zus/dra", (DraReq req) =>
-        {
-            var xml = MockIntegrations.DraXml(
-                req.Miesiac, req.Spoleczne, req.Zdrowotna, req.Nrs ?? "", req.KodTytulu ?? "01 10");
-            return Results.Ok(new
-            {
-                potwierdzenie = $"POT-{DateTime.UtcNow:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}",
-                dataPrzyjecia = DateTime.UtcNow,
-                xml,
-            });
-        });
-
         app.MapGet("/api/nbp/kurs", async (string waluta, string? data, IHttpClientFactory http) =>
         {
             var w = waluta.Trim().ToUpperInvariant();
@@ -67,7 +31,7 @@ public static class MockEndpoints
         {
             try
             {
-                return Results.Ok(new { rachunek = MockIntegrations.Mikrorachunek(nip) });
+                return Results.Ok(new { rachunek = RachunkiPodatkowe.Mikrorachunek(nip) });
             }
             catch (ArgumentException e)
             {

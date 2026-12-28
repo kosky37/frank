@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type JSX, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type JSX, type ReactNode } from 'react';
 import type { InvoiceStatus } from '../../src-shared/tax/types.js';
 import type { Theme } from '../lib/theme.js';
 
@@ -140,6 +140,26 @@ function useEscape(onClose: () => void): void {
   }, [onClose]);
 }
 
+let otwarteOkna = 0;
+
+function useBlokadaPrzewijania(): void {
+  useLayoutEffect(() => {
+    const html = document.documentElement;
+    if (otwarteOkna++ === 0) {
+      const pasek = window.innerWidth - html.clientWidth;
+      html.style.overflow = 'hidden';
+      html.style.scrollbarGutter = 'auto';
+      document.body.style.paddingRight = `${pasek}px`;
+    }
+    return () => {
+      if (--otwarteOkna > 0) return;
+      html.style.overflow = '';
+      html.style.scrollbarGutter = '';
+      document.body.style.paddingRight = '';
+    };
+  }, []);
+}
+
 export function Modal({
   title,
   onClose,
@@ -154,6 +174,7 @@ export function Modal({
   wide?: boolean;
 }): JSX.Element {
   useEscape(onClose);
+  useBlokadaPrzewijania();
   return (
     <div
       className="modal-overlay"
@@ -190,6 +211,7 @@ export function Drawer({
   foot?: ReactNode;
 }): JSX.Element {
   useEscape(onClose);
+  useBlokadaPrzewijania();
   return (
     <div
       className="drawer-overlay"
@@ -242,7 +264,37 @@ export function Menu({
   small?: boolean;
 }): JSX.Element {
   const [open, setOpen] = useState(false);
+  const [pozycja, setPozycja] = useState<{ top: number; left: number } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!open) {
+      setPozycja(null);
+      return;
+    }
+    const ustaw = (): void => {
+      if (!ref.current || !menuRef.current) return;
+      const p = ref.current.getBoundingClientRect();
+      const w = menuRef.current.offsetWidth;
+      const h = menuRef.current.offsetHeight;
+      const nadPrzyciskiem = p.top - 4 - h;
+      const podPrzyciskiem = p.bottom + 4;
+      const miesciSiePod = podPrzyciskiem + h <= window.innerHeight - 8;
+      const wGore = nadPrzyciskiem >= 8 && (up || !miesciSiePod);
+      const maxLeft = document.documentElement.clientWidth - w - 8;
+      setPozycja({
+        top: wGore ? nadPrzyciskiem : podPrzyciskiem,
+        left: Math.max(8, Math.min(left ? p.left : p.right - w, maxLeft)),
+      });
+    };
+    ustaw();
+    window.addEventListener('scroll', ustaw, true);
+    window.addEventListener('resize', ustaw);
+    return () => {
+      window.removeEventListener('scroll', ustaw, true);
+      window.removeEventListener('resize', ustaw);
+    };
+  }, [open, up, left]);
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent): void => {
@@ -271,7 +323,7 @@ export function Menu({
         {label}
       </button>
       {open && (
-        <div className={`menu${up ? ' up' : ''}${left ? ' left' : ''}`} role="menu">
+        <div className="menu floating" role="menu" ref={menuRef} style={pozycja ?? { top: 0, left: 0, visibility: 'hidden' }}>
           {items.map((it, i) => (
             <div key={i} style={{ display: 'contents' }}>
               {it.sep && <hr />}

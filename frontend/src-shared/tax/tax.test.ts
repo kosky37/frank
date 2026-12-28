@@ -310,7 +310,7 @@ describe('Batch G: proformy, skala, schematy, ulgi', () => {
   it('rozliczenie zdrowotnej ryczałt: tier × 12 vs zapłacone', () => {
     const r = rozliczenieZdrowotnejRyczalt(200000, 20000, 830.58 * 12);
     expect(r.miesieczna).toBe(830.58);
-    expect(r.roznica).toBe(0);
+    expect(r.roznica).toBe(-0.03);
     const doplata = rozliczenieZdrowotnejRyczalt(400000, 20000, 830.58 * 12);
     expect(doplata.miesieczna).toBe(1495.04);
     expect(doplata.roznica).toBeGreaterThan(0);

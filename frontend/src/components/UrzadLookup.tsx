@@ -1,5 +1,6 @@
 import { useMemo, useState, type JSX } from 'react';
 import { api, type UrzadSk } from '../lib/api.js';
+import { Icon } from './ui.js';
 
 /** Składnia bez polskich znaków do filtrowania lokalnego (jak backend Fold). */
 export function foldUrzad(s: string): string {
@@ -73,11 +74,11 @@ export function UrzadLookup({
   }
 
   return (
-    <div className="menu-wrap" style={{ width: '100%' }}>
-      <div className="row" style={{ gap: 8, width: '100%' }}>
+    <div className="menu-wrap" style={{ width: '100%', flexDirection: 'column', gap: 5 }}>
+      <div style={{ display: 'flex', gap: 8 }}>
         <input
           value={q}
-          style={{ flex: 1 }}
+          style={{ flex: 1, minWidth: 0 }}
           onChange={(e) => { setQ(e.target.value); setOtwarte(true); void laduj(); }}
           onFocus={() => { setOtwarte(true); void laduj(); }}
           onBlur={() => {
@@ -96,11 +97,12 @@ export function UrzadLookup({
         {value && (
           <button
             type="button"
-            className="btn ghost small"
+            className="btn ghost icon-only"
             title="Wyczyść kod urzędu"
+            aria-label="Wyczyść kod urzędu"
             onClick={() => onPick('')}
           >
-            ✕
+            <Icon name="x" size={15} />
           </button>
         )}
       </div>

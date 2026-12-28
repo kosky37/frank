@@ -2,8 +2,9 @@
 // Czyste funkcje (bez DOM), testowane w batchE.test.ts.
 
 import type { CostInvoice, SalesInvoice, TaxpayerSettings } from '../../src-shared/tax/types.js';
-import { brakKursu, salesVat, salesVatPln } from '../../src-shared/tax/vat.js';
+import { brakKursu, round2, salesVat, salesVatPln, vatForNetto } from '../../src-shared/tax/vat.js';
 import { czyNipPoprawny } from '../../src-shared/tax/integrations.js';
+import { doWyslaniaKsef } from './ksef.js';
 import { brakiArt106e } from './quickwins.js';
 import { kwotaSlownie } from './slownie.js';
 
@@ -154,7 +155,7 @@ export function audytPrzedWysylka(args: {
 
   // 3. Poprawność pozycji w miesiącu
   const zlePozycje = fakturyM.filter(
-    (s) => s.pozycje.length === 0 || s.pozycje.some((p) => !p.nazwa.trim() || p.ilosc <= 0 || p.cenaNetto < 0),
+    (s) => s.pozycje.length === 0 || s.pozycje.some((p) => !p.nazwa.trim() || (s.rodzaj === 'korygujaca' ? p.ilosc === 0 : p.ilosc <= 0) || p.cenaNetto < 0),
   );
   out.push(
     zlePozycje.length === 0
@@ -168,7 +169,7 @@ export function audytPrzedWysylka(args: {
   );
 
   // 4. NIP-y nabywców
-  const zleNipy = fakturyM.filter((s) => s.kontrahent.nip && !czyNipPoprawny(s.kontrahent.nip));
+  const zleNipy = fakturyM.filter((s) => /^(PL)?[\d\s-]+$/i.test(s.kontrahent.nip.trim()) && !czyNipPoprawny(s.kontrahent.nip.replace(/^\s*PL/i, '')));
   const bezNipu = fakturyM.filter((s) => !s.kontrahent.nip.trim());
   out.push({
     id: 'nipy-nabywcow',
@@ -197,31 +198,6 @@ export function audytPrzedWysylka(args: {
         opis: zBrakami.slice(0, 3).map((x) => `${x.numer}: brak ${x.braki.join(', ')}`).join(' • ') +
           (zBrakami.length > 3 ? ` (+${zBrakami.length - 3} kolejnych)` : ''),
       },
-  );
-
-  // 5. Bramka >15k: Biała Lista lub MPP
-  const duzeBez = fakturyM.filter((s) => {
-    const brutto = salesVat(s).brutto;
-    return brutto > 15000 && !s.mpp && !s.bialaListaSprawdzona;
-  });
-  const duzeMpp = fakturyM.filter((s) => salesVat(s).brutto > 15000 && s.mpp);
-  out.push(
-    duzeBez.length === 0
-      ? {
-          id: 'bramka-15k',
-          tytul: 'Bramka 15 000 zł',
-          status: 'ok',
-          opis:
-            duzeMpp.length > 0
-              ? `${duzeMpp.length} faktur powyżej 15 tys. z MPP — sprawdzenie Białej Listy nie jest wymagane.`
-              : 'Brak faktur powyżej 15 tys. albo wszystkie mają MPP / potwierdzenie Białej Listy.',
-        }
-      : {
-          id: 'bramka-15k',
-          tytul: 'Bramka 15 000 zł',
-          status: 'blad',
-          opis: `${duzeBez.map((s) => s.numer).join(', ')} — brutto >15 tys. bez MPP i bez sprawdzenia Białej Listy. Grozi solidarna odpowiedzialność VAT (escape: MPP albo ZAW-NR w 7 dni).`,
-        },
   );
 
   // 5b. Rodzaje faktur: korekta z odwołaniem, zał. 15 → MPP, uproszczona ≤450 zł
@@ -276,14 +252,14 @@ export function audytPrzedWysylka(args: {
   );
 
   // 7. Niewysłane do KSeF
-  const niewyslane = fakturyM.filter((s) => s.status === 'wystawiona');
+  const niewyslane = fakturyM.filter(doWyslaniaKsef);
   out.push({
     id: 'ksef-niewyslane',
     tytul: 'Wysyłka KSeF',
     status: niewyslane.length > 0 ? 'warn' : 'ok',
     opis:
       niewyslane.length > 0
-        ? `${niewyslane.length} wystawionych czeka na KSeF: ${niewyslane.map((s) => s.numer).join(', ')} — wyślij masowo jednym klikiem w Integracjach.`
+        ? `${niewyslane.length} wystawionych czeka na KSeF: ${niewyslane.map((s) => s.numer).join(', ')} — wyślij je w zakładce KSeF.`
         : 'Wszystkie faktury miesiąca wysłane do KSeF (albo brak faktur).',
   });
 
@@ -342,7 +318,14 @@ function stawkaLabel(stawka: number | string): string {
 
 const kwotaFmt = new Intl.NumberFormat('pl-PL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 function kw(n: number): string {
-  return kwotaFmt.format(Math.round(n * 100) / 100).replace(/\u00a0/g, ' ');
+  return kwotaFmt.format(round2(n)).replace(/\u00a0/g, ' ');
+}
+
+const iloscFmt = new Intl.NumberFormat('pl-PL', { maximumFractionDigits: 6 });
+
+function formatRachunku(r: string): string {
+  const m = /^(PL)?(\d{2})(\d{24})$/i.exec(r.replace(/\s/g, ''));
+  return m ? `${m[1] ? 'PL ' : ''}${m[2]} ${m[3].replace(/(\d{4})(?=\d)/g, '$1 ')}` : r;
 }
 
 function dataPL(iso: string): string {
@@ -383,13 +366,13 @@ export function fakturaHtml(inv: SalesInvoice, sprzedawca: Sprzedawca, opts?: { 
   const poStawkach = new Map<string, { netto: number; vat: number }>();
   const wiersze = inv.pozycje
     .map((p, i) => {
-      const netto = Math.round(p.ilosc * p.cenaNetto * 100) / 100;
-      const vatKwota = typeof p.stawkaVat === 'number' ? Math.round(netto * p.stawkaVat * 100) / 100 : 0;
+      const netto = round2(p.ilosc * p.cenaNetto);
+      const vatKwota = vatForNetto(netto, p.stawkaVat).vat;
       const klucz = stawkaLabel(p.stawkaVat);
       const s = poStawkach.get(klucz) ?? { netto: 0, vat: 0 };
       poStawkach.set(klucz, { netto: s.netto + netto, vat: s.vat + vatKwota });
       return (
-        `<tr><td class="c">${i + 1}</td><td>${escHtml(p.nazwa)}</td><td class="r">${p.ilosc}</td>` +
+        `<tr><td class="c">${i + 1}</td><td>${escHtml(p.nazwa)}</td><td class="r">${iloscFmt.format(p.ilosc)}</td>` +
         `<td class="r">${kw(p.cenaNetto)}</td><td class="r">${kw(netto)}</td><td class="c">${escHtml(klucz)}</td>` +
         `<td class="r">${kw(vatKwota)}</td><td class="r">${kw(netto + vatKwota)}</td></tr>`
       );
@@ -411,12 +394,13 @@ export function fakturaHtml(inv: SalesInvoice, sprzedawca: Sprzedawca, opts?: { 
   let walutaInfo = '';
   if (walutowa && inv.kursNbp) {
     const pln = salesVatPln(inv);
-    walutaInfo = `<p class="muted">Przeliczenie wg średniego kursu NBP ${String(inv.kursNbp).replace('.', ',')} PLN/${escHtml(waluta)} z dnia roboczego poprzedzającego dzień sprzedaży: netto ${kw(pln.netto)} PLN, VAT <b>${kw(pln.vat)} PLN</b>.</p>`;
+    walutaInfo = `<p class="muted">Przeliczenie wg średniego kursu NBP ${String(inv.kursNbp).replace('.', ',')} PLN/${escHtml(waluta)} z dnia roboczego poprzedzającego dzień sprzedaży: netto <span class="n">${kw(pln.netto)} PLN</span>, VAT <b>${kw(pln.vat)} PLN</b>.</p>`;
   } else if (walutowa) {
     walutaInfo = `<p class="muted">Faktura w walucie ${escHtml(waluta)} — uzupełnij kurs NBP, by wykazać VAT w PLN.</p>`;
   }
 
   const rachunek = inv.rachunekBankowy || sprzedawca.rachunek;
+  const zwrot = v.brutto < 0;
   const strona = (etykieta: string, nazwa: string, nip: string, adres: string, extra: string[]): string =>
     `<div class="party"><div class="lbl">${etykieta}</div><div class="name">${escHtml(nazwa)}</div>` +
     `${nip ? `<div>NIP: ${escHtml(nip)}</div>` : ''}${adres ? `<div>${escHtml(adres)}</div>` : ''}` +
@@ -425,19 +409,20 @@ export function fakturaHtml(inv: SalesInvoice, sprzedawca: Sprzedawca, opts?: { 
   return (
     `<!DOCTYPE html><html lang="pl"><head><meta charset="utf-8">` +
     `<title>${tytulFaktury(inv, vatowiec)} ${escHtml(inv.numer)}</title>` +
-    `<style>@page{size:A4;margin:14mm}*{box-sizing:border-box}` +
+    `<style>@page{size:A4;margin:${dark ? '0' : '14mm'}}*{box-sizing:border-box}` +
     `body{font-family:'Segoe UI',Arial,sans-serif;margin:32px;color:${fg};background:${bg};font-size:13px;line-height:1.45}` +
     `h1{font-size:22px;margin:0;letter-spacing:-.01em}h1 small{display:block;font-size:13px;font-weight:500;color:${muted};margin-top:2px}` +
     `.head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;border-bottom:2px solid ${accent};padding-bottom:14px}` +
     `.head img{max-height:60px;max-width:220px}.dates{display:grid;grid-template-columns:auto auto;gap:2px 14px;font-size:12.5px;text-align:right}` +
-    `.dates span{color:${muted}}.parties{display:grid;grid-template-columns:1fr 1fr;gap:28px;margin:18px 0}` +
+    `.dates{flex-shrink:0;white-space:nowrap}.dates span{color:${muted}}.parties{display:grid;grid-template-columns:1fr 1fr;gap:28px;margin:18px 0}` +
     `.party .lbl{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:${muted};margin-bottom:4px}.party .name{font-weight:700;font-size:14px}` +
     `table{width:100%;border-collapse:collapse;margin-top:8px}th,td{border-bottom:1px solid ${border};padding:7px 8px;font-size:12.5px;vertical-align:top}` +
     `th{background:${th};text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:${muted}}` +
     `.r{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}.c{text-align:center}` +
     `.sum{display:flex;justify-content:space-between;gap:24px;margin-top:16px;align-items:flex-start}.sum table{width:auto;min-width:320px}` +
-    `.total{font-size:18px;font-weight:700;color:${accent}}.muted{color:${muted};font-size:12px}` +
-    `.box{border:1px solid ${border};border-radius:8px;padding:10px 12px;margin-top:14px}.notes div{margin:2px 0}</style></head><body>` +
+    `.n,p b,.total{white-space:nowrap}.total{font-size:18px;font-weight:700;color:${accent}}.muted{color:${muted};font-size:12px}` +
+    `.box{border:1px solid ${border};border-radius:8px;padding:10px 12px;margin-top:14px}.notes div{margin:2px 0}` +
+    `tr,.sum,.box{break-inside:avoid}@media print{body{margin:0${dark ? ';padding:14mm;box-decoration-break:clone;-webkit-box-decoration-break:clone' : ''}}html{print-color-adjust:exact;-webkit-print-color-adjust:exact}}</style></head><body>` +
     `<div class="head"><div>${sprzedawca.logoUrl ? `<img src="${escHtml(sprzedawca.logoUrl)}" alt="logo firmy"><br>` : ''}` +
     `<h1>${tytulFaktury(inv, vatowiec)} nr ${escHtml(inv.numer)}<small>oryginał</small></h1></div>` +
     `<div class="dates"><span>Data wystawienia:</span><b>${dataPL(inv.dataWystawienia)}</b>` +
@@ -452,13 +437,13 @@ export function fakturaHtml(inv: SalesInvoice, sprzedawca: Sprzedawca, opts?: { 
     `<th class="r">Wartość netto</th><th class="c">VAT</th><th class="r">Kwota VAT</th><th class="r">Brutto</th></tr></thead>` +
     `<tbody>${wiersze}</tbody></table>` +
     `<div class="sum"><div>` +
-    `<div class="muted">Do zapłaty</div><div class="total">${kw(v.brutto)} ${escHtml(waluta)}</div>` +
-    `<div class="muted">Słownie: ${kwotaSlownie(v.brutto, waluta)}</div>` +
+    `<div class="muted">${zwrot ? 'Do zwrotu nabywcy' : 'Do zapłaty'}</div><div class="total">${kw(Math.abs(v.brutto))} ${escHtml(waluta)}</div>` +
+    `<div class="muted">Słownie: ${kwotaSlownie(Math.abs(v.brutto), waluta)}</div>` +
     `</div><table><thead><tr><th class="c">Stawka</th><th class="r">Netto</th><th class="r">VAT</th><th class="r">Brutto</th></tr></thead>` +
     `<tbody>${zestawienie}<tr><td class="c"><b>Razem</b></td><td class="r"><b>${kw(v.netto)}</b></td><td class="r"><b>${kw(v.vat)}</b></td><td class="r"><b>${kw(v.brutto)}</b></td></tr></tbody></table></div>` +
     walutaInfo +
     `<div class="box"><div><span class="muted">Sposób płatności:</span> przelew • <span class="muted">Termin:</span> ${dataPL(inv.terminPlatnosci)}</div>` +
-    `${rachunek ? `<div><span class="muted">Rachunek do zapłaty:</span> <b>${escHtml(rachunek)}</b>${sprzedawca.bank && !inv.rachunekBankowy ? ` (${escHtml(sprzedawca.bank)})` : ''}</div>` : ''}` +
+    `${rachunek && !zwrot ? `<div><span class="muted">Rachunek do zapłaty:</span> <b>${escHtml(formatRachunku(rachunek))}</b>${sprzedawca.bank && !inv.rachunekBankowy ? ` (${escHtml(sprzedawca.bank)})` : ''}</div>` : ''}` +
     `<div><span class="muted">Tytuł przelewu:</span> ${escHtml(inv.numer)}</div></div>` +
     `${adnotacje.length ? `<div class="box notes">${adnotacje.map((a) => `<div>${a}</div>`).join('')}</div>` : ''}` +
     `</body></html>`

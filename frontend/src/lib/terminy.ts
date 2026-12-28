@@ -1,6 +1,6 @@
-import { useSyncExternalStore } from 'react';
 import type { TaxpayerSettings } from '../../src-shared/tax/types.js';
 import type { TerminIcs } from './batchE.js';
+import { czytajMagazyn, useMagazyn, zapiszMagazyn } from './magazyn.js';
 
 export interface Termin extends TerminIcs {
   rodzaj: 'pit' | 'zus' | 'vat' | 'roczny' | 'info';
@@ -142,38 +142,16 @@ export function terminyRoku(rok: number, settings?: Pick<TaxpayerSettings, 'zali
   return out.sort((a, b) => a.data.localeCompare(b.data) || a.tytul.localeCompare(b.tytul));
 }
 
-// --- odhaczone terminy: wspólny stan dla Pulpitu i kalendarza ---
-
-const KEY = 'frank-terminy';
-const listeners = new Set<() => void>();
-
-function wczytaj(): Record<string, boolean> {
-  try {
-    return JSON.parse(localStorage.getItem(KEY) ?? '{}') as Record<string, boolean>;
-  } catch {
-    return {};
-  }
-}
-
-let odhaczone: Record<string, boolean> = typeof localStorage !== 'undefined' ? wczytaj() : {};
+const BRAK: Record<string, boolean> = {};
 
 export function przelaczTermin(id: string, wartosc?: boolean): void {
-  odhaczone = { ...odhaczone, [id]: wartosc ?? !odhaczone[id] };
-  try {
-    localStorage.setItem(KEY, JSON.stringify(odhaczone));
-  } catch {
-    /* ignore */
-  }
-  listeners.forEach((l) => l());
+  oznaczTerminy([id], wartosc ?? !czytajMagazyn('frank-terminy', BRAK)[id]);
+}
+
+export function oznaczTerminy(ids: string[], wartosc: boolean): void {
+  zapiszMagazyn('frank-terminy', { ...czytajMagazyn('frank-terminy', BRAK), ...Object.fromEntries(ids.map((id) => [id, wartosc])) });
 }
 
 export function useOdhaczone(): Record<string, boolean> {
-  return useSyncExternalStore(
-    (fn) => {
-      listeners.add(fn);
-      return () => listeners.delete(fn);
-    },
-    () => odhaczone,
-    () => odhaczone,
-  );
+  return useMagazyn('frank-terminy', BRAK);
 }

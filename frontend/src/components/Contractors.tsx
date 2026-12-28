@@ -9,7 +9,7 @@ import {
 import { api, type ContractorFull, type GusWynik, type RegistrySubject } from '../lib/api.js';
 import { ApiError } from '../lib/api.js';
 import { isValidNip } from '../lib/format.js';
-import { Badge, ConfirmButton, Empty, Field, Modal } from './ui.js';
+import { Badge, ConfirmButton, Empty, Field, Icon, Modal } from './ui.js';
 
 // Eksportowane do użycia w fakturach (uzupełnianie kontrahenta) i w profilu firmy.
 export type RegistryState =
@@ -67,7 +67,7 @@ export function RegistrySearch({
 
   return (
     <div>
-      <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end' }}>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
         <button className="btn secondary small" disabled={state.kind === 'loading'} onClick={szukaj}>
           {state.kind === 'loading' ? 'Szukam…' : 'Szukaj w rejestrach'}
         </button>
@@ -225,7 +225,7 @@ export function ContractorsTab(): JSX.Element {
             </button>
           )}
           <button className="btn" onClick={() => setModal({ mode: 'create' })}>
-            + Nowy kontrahent
+            <Icon name="plus" size={16} /> Nowy kontrahent
           </button>
         </div>
       </div>
@@ -238,11 +238,13 @@ export function ContractorsTab(): JSX.Element {
       <div className="card">
         <div className="toolbar">
           <div className="search">
+            <Icon name="search" size={16} />
             <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Szukaj: nazwa, NIP, REGON…" />
           </div>
         </div>
         {filtered.length === 0 ? (
           <Empty
+            icon="users"
             title={contractors.length === 0 ? 'Brak kontrahentów' : 'Brak wyników'}
             hint="Dodaj kontrahenta ręcznie albo wyszukaj po NIP w rejestrach."
           />
@@ -269,11 +271,13 @@ export function ContractorsTab(): JSX.Element {
                         <Badge>ręcznie</Badge>
                       )}
                     </td>
-                    <td className="actions" style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
-                      <button className="btn secondary small" onClick={() => setModal({ mode: 'edit', c })}>
-                        Edytuj
-                      </button>
-                      <ConfirmButton onConfirm={() => removeContractor(c.id)} />
+                    <td className="actions">
+                      <div className="btn-group">
+                        <button className="btn secondary small" onClick={() => setModal({ mode: 'edit', c })}>
+                          Edytuj
+                        </button>
+                        <ConfirmButton onConfirm={() => removeContractor(c.id)} />
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -360,7 +364,7 @@ function ContractorModal({
         </Field>
       </div>
       <RegistrySearch nip={nip} onFill={fill} />
-      <div className="row" style={{ marginTop: 12 }}>
+      <div className="row">
         <Field label="REGON (opcjonalnie)">
           <input value={regon} onChange={(e) => setRegon(e.target.value)} placeholder="9 lub 14 cyfr" inputMode="numeric" />
         </Field>

@@ -5,42 +5,61 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Frank.Api.Endpoints;
 
-// Prawdziwa integracja KSeF 2.0 (token z Aplikacji Podatnika — Profil Zaufany
-// jednorazowo przy generowaniu tokenu, dalej sam token; bez kwalifikowanego).
 public static class KsefEndpoints
 {
-    public sealed record WyslijReq(string IdFaktury, string? Srodowisko = null);
-    public sealed record OdbiorReq(string? Od, string? Do, string? Srodowisko = null);
+    public sealed record WyslijReq(string IdFaktury);
+    public sealed record OdbiorReq(string? Od, string? Do);
+
+    public sealed class CertyfikatReq
+    {
+        public byte[]? Certyfikat { get; set; }
+        public byte[]? Klucz { get; set; }
+        public string? Haslo { get; set; }
+    }
 
     public static void Map(WebApplication app)
     {
         var g = app.MapGroup("/api/ksef");
 
-        g.MapGet("/status", async (AppDbContext db) =>
+        g.MapGet("/status", async (AppDbContext db, CancellationToken ct) => Results.Ok(await Status(db, ct)));
+
+        g.MapPut("/certyfikat", async (CertyfikatReq req, AppDbContext db, CancellationToken ct) =>
         {
-            var u = await db.Settings.FindAsync(1);
-            var sr = NormalizujSr(u?.KsefSrodowisko);
-            return Results.Ok(new
+            CertyfikatKsef nowy;
+            try { nowy = KsefCertyfikat.Wczytaj(req.Certyfikat, req.Klucz, req.Haslo, DateTimeOffset.UtcNow); }
+            catch (CertyfikatException e)
             {
-                srodowisko = sr,
-                skonfigurowany = !string.IsNullOrWhiteSpace(u?.KsefToken),
-                api = KsefClient.BaseUrl(sr),
-                aplikacja = sr == "prod" ? "https://ksef.mf.gov.pl"
-                    : sr == "demo" ? "https://ksef-demo.mf.gov.pl" : "https://ksef-test.mf.gov.pl",
-            });
+                return Results.BadRequest(new { code = "ZLY_CERTYFIKAT", message = e.Message });
+            }
+            if (await db.CertyfikatyKsef.FirstOrDefaultAsync(ct) is { } obecny)
+                (obecny.Certyfikat, obecny.Klucz, obecny.Dodano) = (nowy.Certyfikat, nowy.Klucz, nowy.Dodano);
+            else db.CertyfikatyKsef.Add(nowy);
+            await db.SaveChangesAsync(ct);
+            return Results.Ok(await Status(db, ct));
         });
 
-        // Sprawdzenie połączenia: samo uwierzytelnienie tokenem (bez wysyłki).
+        g.MapDelete("/certyfikat", async (AppDbContext db, CancellationToken ct) =>
+        {
+            await db.CertyfikatyKsef.ExecuteDeleteAsync(ct);
+            return Results.Ok(await Status(db, ct));
+        });
+
         g.MapPost("/sprawdz", async (AppDbContext db, KsefClient ksef, CancellationToken ct) =>
         {
-            var (u, sr, token, nip) = await Kontekst(db);
-            if (BladNip(nip) is { } bladNip) return bladNip;
-            if (string.IsNullOrWhiteSpace(token))
-                return Results.BadRequest(new { code = "BRAK_TOKENA", message = "Wklej token KSeF w Ustawieniach → Integracje." });
+            var (u, sr, dostep) = await Kontekst(db, ct);
+            if (BladNip(dostep.Nip) is { } bladNip) return bladNip;
+            if (BrakLogowania(dostep) is { } brak) return brak;
             try
             {
-                await ksef.ZalogujTokenem(sr, nip, token, ct);
-                return Results.Ok(new { ok = true, srodowisko = sr, info = "Token działa — uwierzytelniono w KSeF." });
+                await ksef.Zaloguj(sr, dostep, ct);
+                return Results.Ok(new
+                {
+                    ok = true,
+                    srodowisko = sr,
+                    info = dostep.Metoda(DateTimeOffset.UtcNow) == "certyfikat"
+                        ? "Certyfikat działa — uwierzytelniono w KSeF."
+                        : "Token działa — uwierzytelniono w KSeF.",
+                });
             }
             catch (KsefException e)
             {
@@ -56,10 +75,12 @@ public static class KsefEndpoints
                 return Results.BadRequest(new { code = "NIEOBSLUGIWANY_RODZAJ", message = $"Wysyłka KSeF obsługuje faktury VAT, korygujące i uproszczone; rodzaj „{sale.Rodzaj}” wyślij ręcznie w Aplikacji Podatnika." });
             if (string.Equals(sale.Status, "robocza", StringComparison.OrdinalIgnoreCase))
                 return Results.BadRequest(new { code = "ROBOCZA", message = "Najpierw wystaw fakturę (status robocza nie wchodzi do KSeF)." });
-            var (u, sr, token, nip) = await Kontekst(db, req.Srodowisko);
-            if (BladNip(nip) is { } bladNip) return bladNip;
-            if (string.IsNullOrWhiteSpace(token))
-                return Results.BadRequest(new { code = "BRAK_TOKENA", message = "Wklej token KSeF w Ustawieniach → Integracje." });
+            if (string.Equals(sale.Status, "w_ksef", StringComparison.OrdinalIgnoreCase) || JpkV7Builder.CzyNrKsef(sale.KsefId)
+                || await db.Wysylki.AnyAsync(w => w.Typ == "ksef" && w.DokumentId == sale.Id && (w.Status == "wyslana" || w.Status == "przyjeta"), ct))
+                return Results.Json(new { code = "JUZ_WYSLANA", message = "Ta faktura została już wysłana do KSeF." }, statusCode: 409);
+            var (u, sr, dostep) = await Kontekst(db, ct);
+            if (BladNip(dostep.Nip) is { } bladNip) return bladNip;
+            if (BrakLogowania(dostep) is { } brak) return brak;
             Fa3Builder.Dane dane;
             try { dane = await ZbudujDane(sale, u, db); }
             catch (ArgumentException e)
@@ -77,40 +98,38 @@ public static class KsefEndpoints
                 return Results.BadRequest(new { code = "XSD", message = "FA(3) niezgodne ze schematem MF — wysyłka zablokowana.", bledy = walFa.Bledy });
             try
             {
-                var sesja = await ksef.ZalogujTokenem(sr, nip, token, ct);
+                var sesja = await ksef.Zaloguj(sr, dostep, ct);
                 var offline = sale.TrybKsef is "offline24" or "awaria";
-                var wynik = await ksef.WyslijFakture(sr, sesja, xml, offline, ct);
-                sale.Status = "w_ksef";
-                sale.KsefId = string.IsNullOrEmpty(wynik.KsefNumber) ? wynik.FakturaRef : wynik.KsefNumber;
-                await db.SaveChangesAsync(ct);
+                var wpis = new Wysylka
+                {
+                    Typ = "ksef", Formularz = $"FA {sale.Numer}", DokumentId = sale.Id, Xml = xml,
+                    Okres = sale.DataSprzedazy.Length >= 7 ? sale.DataSprzedazy[..7] : "",
+                };
+                var wynik = await ksef.WyslijFakture(sr, sesja, xml, offline, async (sesjaRef, fakturaRef) =>
+                {
+                    wpis.SesjaRef = sesjaRef;
+                    wpis.NumerReferencyjny = fakturaRef;
+                    wpis.DataWyslania = WysylkiEndpoints.Teraz();
+                    db.Wysylki.Add(wpis);
+                    sale.Status = "w_ksef";
+                    sale.KsefId = null;
+                    await db.SaveChangesAsync(CancellationToken.None);
+                }, ct);
+                var upo = wynik.Kod == 200
+                    ? await ksef.PobierzUpo(sr, sesja, wynik.SesjaRef, wynik.FakturaRef, CancellationToken.None) : null;
+                WysylkiEndpoints.Zastosuj(wpis, wynik.Kod, wynik.KsefNumber is null ? wynik.Opis : $"Nr KSeF {wynik.KsefNumber}", upo);
+                if (wynik.Kod >= 400) sale.Status = "wystawiona";
+                else sale.KsefId = wynik.KsefNumber;
+                await db.SaveChangesAsync(CancellationToken.None);
+                if (wynik.Kod >= 400)
+                    return Results.Json(new { code = "KSEF_ODRZUCONA", message = $"KSeF odrzucił fakturę ({wynik.Kod}: {wynik.Opis})." }, statusCode: 422);
                 return Results.Ok(new
                 {
                     ksefNumber = wynik.KsefNumber,
-                    fakturaRef = wynik.FakturaRef,
-                    sesjaRef = wynik.SesjaRef,
-                    srodowisko = sr,
-                    info = string.IsNullOrEmpty(wynik.KsefNumber)
-                        ? "Przyjęto do przetworzenia — numer KSeF i UPO pobierz za chwilę."
+                    info = wynik.KsefNumber is null
+                        ? "Przyjęto do przetworzenia — numer KSeF pobierzesz za chwilę w zakładce Deklaracje."
                         : "Przyjęto w KSeF.",
                 });
-            }
-            catch (KsefException e)
-            {
-                return Results.Json(new { code = "KSEF_BLAD", message = e.Message }, statusCode: 502);
-            }
-        });
-
-        g.MapGet("/upo", async (string sesjaRef, string fakturaRef, AppDbContext db, KsefClient ksef, CancellationToken ct) =>
-        {
-            var (u, sr, token, nip) = await Kontekst(db);
-            if (BladNip(nip) is { } bladNip) return bladNip;
-            if (string.IsNullOrWhiteSpace(token))
-                return Results.BadRequest(new { code = "BRAK_TOKENA", message = "Wklej token KSeF." });
-            try
-            {
-                var sesja = await ksef.ZalogujTokenem(sr, nip, token, ct);
-                var upo = await ksef.PobierzUpo(sr, sesja, sesjaRef, fakturaRef, ct);
-                return Results.Ok(new { srodowisko = sr, upo });
             }
             catch (KsefException e)
             {
@@ -145,17 +164,18 @@ public static class KsefEndpoints
         // Odbiór faktur zakupowych (jestem nabywcą — Subject2).
         g.MapPost("/odbior", async (OdbiorReq req, AppDbContext db, KsefClient ksef, CancellationToken ct) =>
         {
-            var (u, sr, token, nip) = await Kontekst(db, req.Srodowisko);
-            if (BladNip(nip) is { } bladNip) return bladNip;
-            if (string.IsNullOrWhiteSpace(token))
-                return Results.BadRequest(new { code = "BRAK_TOKENA", message = "Wklej token KSeF." });
+            var (u, sr, dostep) = await Kontekst(db, ct);
+            if (BladNip(dostep.Nip) is { } bladNip) return bladNip;
+            if (BrakLogowania(dostep) is { } brak) return brak;
             var @do = DateTimeOffset.UtcNow;
             DateTimeOffset od = @do.AddDays(-30);
             if (req is { Od: { } o } && DateTimeOffset.TryParse(o, out var oo)) od = oo;
-            if (req is { Do: { } d } && DateTimeOffset.TryParse(d, out var dd)) @do = dd;
+            if (req is { Do: { } d } && DateTimeOffset.TryParse(d, out var dd)) @do = dd.AddDays(1) < @do ? dd.AddDays(1) : @do;
+            if (od >= @do) return Results.BadRequest(new { code = "ZLE_DANE", message = "Data „od” musi być wcześniejsza niż „do”." });
+            if (@do - od > TimeSpan.FromDays(93)) return Results.BadRequest(new { code = "ZLE_DANE", message = "KSeF pozwala pobrać najwyżej 3 miesiące naraz — zawęź zakres dat." });
             try
             {
-                var sesja = await ksef.ZalogujTokenem(sr, nip, token, ct);
+                var sesja = await ksef.Zaloguj(sr, dostep, ct);
                 var meta = await ksef.MetadaneZakupow(sr, sesja, od, @do, ct: ct);
                 return Results.Ok(new { srodowisko = sr, od, doDnia = @do, wynik = meta });
             }
@@ -170,28 +190,43 @@ public static class KsefEndpoints
         Path.Combine(AppContext.BaseDirectory, "Schemas") is var a && Directory.Exists(a)
             ? a : Path.Combine(Directory.GetCurrentDirectory(), "Schemas");
 
-    private static string NormalizujSr(string? sr) => sr switch
-    {
-        "prod" => "prod",
-        "demo" => "demo",
-        _ => "test",
-    };
+    private const string Srodowisko = "prod";
 
     private static IResult? BladNip(string nip) =>
         nip.Length == 10 ? null : Results.BadRequest(new
         {
             code = "BRAK_NIP",
             message = "Uzupełnij NIP firmy (Ustawienia → Moja firma, 10 cyfr). " +
-                "NIP musi zgadzać się z kontekstem, w którym wygenerowano token KSeF " +
-                "(inaczej KSeF odrzuci logowanie: „Token nie może być użyty w tym kontekście”).",
+                "NIP musi zgadzać się z firmą, dla której masz token albo certyfikat KSeF (inaczej KSeF odrzuci logowanie).",
         });
 
-    private static async Task<(TaxpayerSettings U, string Sr, string? Token, string Nip)> Kontekst(
-        AppDbContext db, string? nadpisane = null)
+    private static IResult? BrakLogowania(KsefPoswiadczenia dostep)
     {
-        var u = await db.Settings.FindAsync(1) ?? new TaxpayerSettings();
-        var sr = nadpisane is not null ? NormalizujSr(nadpisane) : NormalizujSr(u.KsefSrodowisko);
-        return (u, sr, u.KsefToken?.Trim(), new string([.. (u.FirmaNip ?? "").Where(char.IsDigit)]));
+        var teraz = DateTimeOffset.UtcNow;
+        return dostep.Metoda(teraz) is not null ? null
+            : Results.BadRequest(new { code = "BRAK_LOGOWANIA", message = dostep.PowodBraku(teraz) });
+    }
+
+    private static async Task<(TaxpayerSettings U, string Sr, KsefPoswiadczenia Dostep)> Kontekst(
+        AppDbContext db, CancellationToken ct)
+    {
+        var u = await db.Settings.FindAsync([1], ct) ?? new TaxpayerSettings();
+        return (u, Srodowisko, await KsefPoswiadczenia.Wczytaj(db, u, ct));
+    }
+
+    private static async Task<object> Status(AppDbContext db, CancellationToken ct)
+    {
+        var teraz = DateTimeOffset.UtcNow;
+        var (_, sr, dostep) = await Kontekst(db, ct);
+        return new
+        {
+            srodowisko = sr,
+            skonfigurowany = dostep.Metoda(teraz) is not null,
+            metoda = dostep.Metoda(teraz),
+            certyfikat = dostep.Certyfikat is null ? null : KsefCertyfikat.Opisz(dostep.Certyfikat, teraz),
+            api = KsefClient.BaseUrl(sr),
+            aplikacja = "https://ksef.mf.gov.pl",
+        };
     }
 
     private static async Task<Fa3Builder.Dane> ZbudujDane(Models.SalesInvoice e, TaxpayerSettings u, AppDbContext db)

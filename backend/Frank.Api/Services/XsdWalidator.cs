@@ -55,7 +55,7 @@ public static class XsdWalidator
             // Uzupełnienie brakujących typów bazowych etd 2022/01/05 (dla FA(3)):
             // XmlSchemaSet łączy schematy tej samej przestrzeni nazw.
             var uzup = Path.Combine(schemasDir, "etd-2022-01-05-brakujace.xsd");
-            if (File.Exists(uzup))
+            if (nazwaXsd.StartsWith("fa3", StringComparison.Ordinal) && File.Exists(uzup))
                 settings.Schemas.Add(
                     "http://crd.gov.pl/xml/schematy/dziedzinowe/mf/2022/01/05/eD/DefinicjeTypy/", uzup);
             settings.Schemas.Add(null, xsd);
@@ -63,9 +63,13 @@ public static class XsdWalidator
             using var reader = XmlReader.Create(new StringReader(xml), settings);
             while (reader.Read()) { }
         }
+        catch (XmlException ex)
+        {
+            return new Wynik(false, [.. bledy, $"Nieczytelny XML: {ex.Message}"], false);
+        }
         catch (Exception ex)
         {
-            return new Wynik(bledy.Count == 0, [.. bledy, $"Uwaga walidacji: {ex.Message}"], true);
+            return new Wynik(false, [.. bledy, $"Uwaga walidacji: {ex.Message}"], true);
         }
         return new Wynik(bledy.Count == 0, bledy, false);
     }
