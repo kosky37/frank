@@ -2,8 +2,9 @@ import { useState, type JSX } from 'react';
 import { addCost, uid, useStore } from '../lib/store.js';
 import type { CostInvoice } from '../../src-shared/tax/types.js';
 import { api, bladApi, type KsefMeta } from '../lib/api.js';
-import { addDaysISO, fmtMoney, formatDataPL, todayISO } from '../lib/format.js';
-import { useKsef } from '../lib/ksef.js';
+import { addDaysISO, fmtWaluta, formatDataPL, todayISO } from '../lib/format.js';
+import { kosztZKsef, useKsef } from '../lib/ksef.js';
+import { dzienPoprzedniRoboczy, pobierzKurs } from '../lib/nbp.js';
 import { Badge, Field } from './ui.js';
 
 function cyfry(v: string | null | undefined): string {
@@ -25,6 +26,7 @@ export function KsefOdbior(): JSX.Element {
   const [faktury, setFaktury] = useState<KsefMeta[] | null>(null);
   const [info, setInfo] = useState('');
   const [ladowanie, setLadowanie] = useState(false);
+  const [ksiegowana, setKsiegowana] = useState<string | null>(null);
 
   async function pobierz(): Promise<void> {
     setLadowanie(true);
@@ -42,29 +44,30 @@ export function KsefOdbior(): JSX.Element {
     }
   }
 
-  function importuj(f: KsefMeta): void {
+  async function importuj(f: KsefMeta): Promise<void> {
     if (znajdzKoszt(costs, f)) {
       setInfo(`Faktura ${f.invoiceNumber} jest już zaksięgowana — pominięto duplikat.`);
       return;
     }
-    const vat = Number(f.vatAmount ?? Number(f.grossAmount ?? 0) - Number(f.netAmount ?? 0));
-    addCost({
-      id: uid('cost'),
-      numer: f.invoiceNumber,
-      wystawca: f.seller?.name ?? `NIP ${f.seller?.nip ?? '?'}`,
-      nipWystawcy: f.seller?.nip ?? '',
-      dataZakupu: (f.issueDate ?? '').slice(0, 10),
-      dataKsiegowania: (f.issueDate ?? '').slice(0, 10),
-      kategoria: 'uslugi',
-      pojazdowy: false,
-      uzytkowaniePojazdu: 'mieszany',
-      netto: Number(f.netAmount ?? 0),
-      stawkaVat: 0.23,
-      vatNaliczonyDowolny: Math.round(vat * 100) / 100,
-      opis: `Import z KSeF (${f.ksefNumber})`,
-      ksefId: f.ksefNumber,
-    });
-    setInfo(`Zaksięgowano ${f.invoiceNumber} jako koszt. Zweryfikuj stawkę VAT z treścią faktury w KSeF.`);
+    const waluta = (f.currency || 'PLN').toUpperCase();
+    let kurs = 1;
+    let opisKursu = '';
+    if (waluta !== 'PLN') {
+      setKsiegowana(f.ksefNumber);
+      try {
+        const k = await pobierzKurs(waluta, dzienPoprzedniRoboczy(f.issueDate));
+        if (k.zrodlo === 'fallback') throw new Error('NBP nie odpowiada');
+        kurs = k.kurs;
+        opisKursu = ` Przeliczono z ${waluta} po kursie NBP ${String(k.kurs).replace('.', ',')} z ${formatDataPL(k.data)}.`;
+      } catch {
+        setInfo(`Nie zaksięgowano ${f.invoiceNumber}: brak kursu NBP dla ${waluta}. Spróbuj później albo dodaj koszt ręcznie w złotych.`);
+        return;
+      } finally {
+        setKsiegowana(null);
+      }
+    }
+    addCost({ id: uid('cost'), ...kosztZKsef(f, kurs) });
+    setInfo(`Zaksięgowano ${f.invoiceNumber} jako koszt.${opisKursu} Zweryfikuj stawkę VAT z treścią faktury w KSeF.`);
   }
 
   return (
@@ -84,31 +87,30 @@ export function KsefOdbior(): JSX.Element {
         <div className="table-wrap" style={{ marginTop: 12 }}>
           <table>
             <thead>
-              <tr><th>Numer</th><th>Wystawca</th><th>Data</th><th className="num">Brutto</th><th>Status</th><th /></tr>
+              <tr><th>Faktura</th><th>Wystawca</th><th className="num">Brutto</th><th /></tr>
             </thead>
             <tbody>
               {faktury.length === 0 && (
-                <tr><td colSpan={6} className="muted">Brak faktur w wybranym okresie.</td></tr>
+                <tr><td colSpan={4} className="muted">Brak faktur w wybranym okresie.</td></tr>
               )}
-              {faktury.map((f) => {
-                const jest = !!znajdzKoszt(costs, f);
-                return (
-                  <tr key={f.ksefNumber}>
-                    <td><b>{f.invoiceNumber}</b><div className="muted">{f.ksefNumber}</div></td>
-                    <td>{f.seller?.name ?? '—'}<div className="muted">NIP {f.seller?.nip ?? '?'}</div></td>
-                    <td>{formatDataPL(f.issueDate ?? '')}</td>
-                    <td className="num">{fmtMoney(Number(f.grossAmount ?? 0))}</td>
-                    <td>{jest ? <Badge tone="green">zaksięgowana</Badge> : <Badge tone="amber">nowa</Badge>}</td>
-                    <td className="actions">
-                      {!jest && (
-                        <button className="btn ghost small" onClick={() => importuj(f)}>
-                          Zaksięguj koszt
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
+              {faktury.map((f) => (
+                <tr key={f.ksefNumber}>
+                  <td className="lamliwe">
+                    <b>{f.invoiceNumber}</b>
+                    <span className="sub">{formatDataPL(f.issueDate ?? '')}</span>
+                    <span className="sub">{f.ksefNumber}</span>
+                  </td>
+                  <td>{f.seller?.name ?? '—'}<span className="sub">NIP {f.seller?.nip ?? '?'}</span></td>
+                  <td className="num">{fmtWaluta(Number(f.grossAmount ?? 0), f.currency?.toUpperCase())}</td>
+                  <td className="actions">
+                    {znajdzKoszt(costs, f) ? <Badge tone="green">zaksięgowana</Badge> : (
+                      <button className="btn ghost small" disabled={ksiegowana !== null} onClick={() => void importuj(f)}>
+                        {ksiegowana === f.ksefNumber ? 'Księgowanie…' : 'Zaksięguj'}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>

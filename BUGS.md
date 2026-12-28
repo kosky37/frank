@@ -2,6 +2,19 @@ UNRESOLVED:
 
 RESOLVED:
 
+Faktury w walucie z KSeF, wydruk faktury i zaokrąglanie korekt (2026-12-28), znalezione przy sprawdzaniu PDF i ekranu KSeF:
+
+- Odbiór z KSeF pomijał walutę: faktura na 1230 EUR była pokazana jako 1230 zł i tak trafiała do kosztów. Teraz widać walutę,
+  a „Zaksięguj” przelicza kwoty po średnim kursie NBP z dnia roboczego przed wystawieniem (`kosztZKsef`) i zapisuje kurs w opisie.
+  Bez kursu z NBP koszt nie powstaje. Koszty w walucie zaksięgowane wcześniej trzeba poprawić ręcznie.
+- Kwota, status i przycisk „Zaksięguj” były schowane za poziomym przewijaniem nawet na szerokim ekranie. Tabela ma teraz 4 kolumny.
+- Zaokrąglanie kwot ujemnych: `Math.round` zaokrągla połówki w górę, więc -1901,375 dawało -1901,37, a plik FA(3) miał -1901,38.
+  `round2` zaokrągla teraz tak samo jak backend.
+- PDF: pozycje były przecinane między stronami, marginesy liczyły się podwójnie, numer KSeF i kwoty łamały się w środku,
+  ilość miała kropkę („1.5”). Rachunek jest drukowany w grupach cyfr, a wersja ciemna wypełnia całą stronę.
+- PDF korekty na minus pokazywał „Do zapłaty -2338,69” i rachunek sprzedawcy. Teraz jest „Do zwrotu nabywcy” z kwotą dodatnią.
+  → Testy: `ksef.test.ts`, `batchE.test.ts`. KSeF sprawdzony na podstawionych odpowiedziach, bez połączenia z MF.
+
 Błędy układu interfejsu (2026-12-28), zgłoszone na zrzutach i znalezione przy przeglądzie wszystkich ekranów:
 
 - Kontrahenci: „Edytuj” i „Usuń” nachodziły na kolumnę „Źródło”. Komórka tabeli miała `display: flex`, więc przestawała być

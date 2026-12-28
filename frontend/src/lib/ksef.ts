@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
-import type { SalesInvoice, TaxpayerSettings } from '../../src-shared/tax/types.js';
-import { api, type KsefCertyfikatInfo, type KsefStatus } from './api.js';
+import type { CostInvoice, SalesInvoice, TaxpayerSettings } from '../../src-shared/tax/types.js';
+import { round2 } from '../../src-shared/tax/vat.js';
+import { api, type KsefCertyfikatInfo, type KsefMeta, type KsefStatus } from './api.js';
 import { formatDataPL } from './format.js';
 import { useStore } from './store.js';
 
@@ -47,6 +48,29 @@ const listeners = new Set<() => void>();
 export function ustawStatusKsef(s: KsefStatus): void {
   status = s;
   listeners.forEach((l) => l());
+}
+
+export function kosztZKsef(f: KsefMeta, kurs = 1): Omit<CostInvoice, 'id'> {
+  const netto = Number(f.netAmount ?? 0);
+  const vat = Number(f.vatAmount ?? Number(f.grossAmount ?? 0) - netto);
+  const data = (f.issueDate ?? '').slice(0, 10);
+  const waluta = (f.currency || 'PLN').toUpperCase();
+  const przeliczenie = waluta === 'PLN' ? '' : `; netto ${netto.toFixed(2).replace('.', ',')} ${waluta}, kurs NBP ${String(kurs).replace('.', ',')}`;
+  return {
+    numer: f.invoiceNumber,
+    wystawca: f.seller?.name ?? `NIP ${f.seller?.nip ?? '?'}`,
+    nipWystawcy: f.seller?.nip ?? '',
+    dataZakupu: data,
+    dataKsiegowania: data,
+    kategoria: 'uslugi',
+    pojazdowy: false,
+    uzytkowaniePojazdu: 'mieszany',
+    netto: round2(netto * kurs),
+    stawkaVat: 0.23,
+    vatNaliczonyDowolny: round2(vat * kurs),
+    opis: `Import z KSeF (${f.ksefNumber}${przeliczenie})`,
+    ksefId: f.ksefNumber,
+  };
 }
 
 export function odswiezKsef(): Promise<void> {

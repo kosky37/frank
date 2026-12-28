@@ -241,6 +241,7 @@ tfoot td { padding: 10px 12px; border-top: 1px solid var(--border); background: 
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 td.actions { white-space: nowrap; text-align: right; width: 1%; }
 td.actions .btn-group { flex-wrap: nowrap; }
+td.lamliwe { min-width: 150px; overflow-wrap: anywhere; }
 td .sub { display: block; color: var(--muted); font-size: 12px; }
 tr.detail td { background: var(--surface-2); }
 .detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; padding: 4px 0; }

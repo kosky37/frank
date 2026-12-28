@@ -138,6 +138,19 @@ describe('PDF faktury', () => {
     expect(eur).toContain('VAT <b>');
     expect(eur).toContain('euro');
   });
+  it('korekta na minus: kwota do zwrotu, ilość z przecinkiem, zaokrąglenie jak w FA(3)', () => {
+    const html = fakturaHtml(
+      { ...faktura(), rodzaj: 'korygujaca', korygujeNumer: '1/01/2026', pozycje: [{ nazwa: 'dev', ilosc: -10.25, cenaNetto: 185.5, stawkaVat: 0.23 }] },
+      { rachunek: '11222233334444555566667777' },
+    );
+    expect(html).toContain('Do zwrotu nabywcy');
+    expect(html).toContain('-10,25');
+    expect(html).toContain('-1901,38');
+    expect(html).not.toContain('Rachunek do zapłaty');
+  });
+  it('rachunek drukuje w grupach cyfr', () => {
+    expect(fakturaHtml(faktura(), { rachunek: '11222233334444555566667777' })).toContain('11 2222 3333 4444 5555 6666 7777');
+  });
   it('escapuje HTML w nazwach', () => {
     const html = fakturaHtml(
       { ...faktura(), kontrahent: { id: 'k', nazwa: '<script>', nip: '', adres: '' } },

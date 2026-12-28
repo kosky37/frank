@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, type KsefCertyfikatInfo } from './api.js';
-import { metodaKsef, plikBase64, waznoscCertyfikatu } from './ksef.js';
+import { kosztZKsef, metodaKsef, plikBase64, waznoscCertyfikatu } from './ksef.js';
 
 const cert = (z: Partial<KsefCertyfikatInfo> = {}): KsefCertyfikatInfo => ({
   wlasciciel: 'Jan Kowalski', nip: '5260000005', numerSeryjny: '01', rodzajKlucza: 'EC 256',
@@ -28,6 +28,18 @@ describe('certyfikat KSeF', () => {
   it('koduje pliki binarne i odrzuca za duże', async () => {
     expect(await plikBase64(new Blob([new Uint8Array([0, 255, 48, 130])]))).toBe('AP8wgg==');
     await expect(plikBase64(new Blob([new Uint8Array(100_001)]))).rejects.toThrow('za duży');
+  });
+
+  describe('koszt z KSeF', () => {
+    const meta = { ksefNumber: 'K-1', invoiceNumber: 'EU/7', issueDate: '2026-12-18T10:00:00Z', seller: { nip: '7792433421', name: null }, netAmount: 1000, grossAmount: 1230, vatAmount: 230 };
+
+    it('złotówki przepisuje bez zmian', () => {
+      expect(kosztZKsef(meta)).toMatchObject({ netto: 1000, vatNaliczonyDowolny: 230, dataZakupu: '2026-12-18', wystawca: 'NIP 7792433421', opis: 'Import z KSeF (K-1)' });
+    });
+
+    it('walutę przelicza na złote po kursie', () => {
+      expect(kosztZKsef({ ...meta, currency: 'EUR' }, 4.2567)).toMatchObject({ netto: 4256.7, vatNaliczonyDowolny: 979.04, opis: 'Import z KSeF (K-1; netto 1000,00 EUR, kurs NBP 4,2567)' });
+    });
   });
 
   describe('zapis', () => {

@@ -14,7 +14,7 @@ export function vatForNetto(netto: number, stawka: VatRate): { vat: number; brut
 
 export function round2(n: number): number {
   if (typeof n !== 'number' || !Number.isFinite(n)) return 0;
-  return Math.round((n + Number.EPSILON) * 100) / 100;
+  return (Math.sign(n) * Math.round((Math.abs(n) + Number.EPSILON) * 100)) / 100 || 0;
 }
 
 /** Korekta VAT naliczonego dla kosztów pojazdowych. Nievatowiec nie odlicza nic. */

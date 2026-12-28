@@ -35,7 +35,7 @@ function escXml(s: string): string {
 }
 
 function f2(n: number): string {
-  return (Math.round((n + Number.EPSILON) * 100) / 100).toFixed(2);
+  return round2(n).toFixed(2);
 }
 
 function cyfry(s: string | undefined): string {
