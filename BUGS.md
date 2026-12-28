@@ -2,6 +2,26 @@ UNRESOLVED:
 
 RESOLVED:
 
+Błędy układu interfejsu (2026-12-28), zgłoszone na zrzutach i znalezione przy przeglądzie wszystkich ekranów:
+
+- Kontrahenci: „Edytuj” i „Usuń” nachodziły na kolumnę „Źródło”. Komórka tabeli miała `display: flex`, więc przestawała być
+  komórką. Teraz przyciski są w `.btn-group` wewnątrz zwykłej komórki. Doszła brakująca ikona w wyszukiwarce.
+- Koszty: „Import CSV” był wyższy od sąsiadów, z ikoną nad tekstem. To `<label>`, a globalny styl `label` ustawia elementy
+  w kolumnie. `.btn` ma teraz własny kierunek. Ten sam błąd psuł Terminy → Kalendarz roku (pole wyboru, data i opis pod sobą).
+- Menu „…” w tabelach (Kopie zapasowe, Historia wysyłek) było ucinane przez przewijaną tabelę, a na telefonie menu mogło
+  wychodzić poza ekran. `Menu` liczy teraz pozycję względem okna i otwiera się w górę, gdy na dole brakuje miejsca.
+- Telefon: opis płatności na Pulpicie i w Terminach ściskał się do jednej litery w wierszu; suma w tabeli Sprzedaży była pod złą
+  kolumną; cień schowanego menu bocznego było widać przy lewej krawędzi.
+- Edycja kosztu bez kwoty VAT z dokumentu wpisywała do pola tekst „null” (API zwraca `null`, kod sprawdzał tylko `undefined`),
+  więc VAT pokazywał „—”. W szczegółach kosztu widać było „(z dokumentu —)”.
+- ZUS (DRA): pola eksportu były rozrzucone i wyśrodkowane, a panel otwierał się pod tabelą poza ekranem. Teraz jest równa siatka
+  i strona przewija się do panelu.
+- Wyszukiwarki w Sprzedaży i Kosztach ucinały podpowiedź; pola w Środkach trwałych, Sprzedaży do UE i Ulgach stykały się z etykietami;
+  podpowiedź urzędu skarbowego była ściśnięta obok pola; nazwa pozycji na fakturze się nie mieściła.
+- Strona przesuwała się w bok, gdy pojawiał się pasek przewijania, a przy otwartym oknie były dwa paski.
+- Kwoty w walucie bez odstępów („1229998.77 EUR”) mają teraz polski format (`fmtWaluta`); „4 faktur” → „4 faktury”.
+  → Sprawdzone w przeglądarce na zmyślonych danych: szerokości 390, 1000 i 1280 px.
+
 Zapis do bazy tuż po wysyłce do urzędu czasem kończył się błędem 500 (2026-12-28):
 
 - „database is locked”: SQLite nie czekał, gdy inne żądanie akurat czytało bazę, więc numer referencyjny przyjętego

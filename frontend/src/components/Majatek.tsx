@@ -3,10 +3,11 @@
 import { useMemo, useState, type JSX } from 'react';
 import { ewidencjaCsv, limitAuta, odpisZaRok, sumaKm, type NapedAuta, type SrodekTrwaly, type WpisPrzebiegu } from '../lib/majatek.js';
 import type { SrodekDoJpk } from '../../src-shared/tax/integrations.js';
-import { fmtMoney, todayISO } from '../lib/format.js';
+import { fmtMoney, formatDataPL, todayISO } from '../lib/format.js';
 import { useMagazyn, zapiszMagazyn } from '../lib/magazyn.js';
 import { pobierzPlik } from '../lib/http.js';
 import { uid } from '../lib/store.js';
+import { Field, Icon } from './ui.js';
 
 const BRAK_SRODKOW: SrodekTrwaly[] = [];
 const BRAK_WPISOW: WpisPrzebiegu[] = [];
@@ -68,7 +69,13 @@ export function Majatek(): JSX.Element {
   return (
     <>
       <div className="card">
-        <h3>Środki trwałe i amortyzacja</h3>
+        <div className="card-head">
+          <h3>Środki trwałe i amortyzacja</h3>
+          <label className="inline muted">
+            Rok odpisu
+            <input type="number" className="compact" value={rok} onChange={(e) => setRok(Number(e.target.value) || rok)} style={{ width: 84 }} />
+          </label>
+        </div>
         {srodki.length === 0 ? (
           <p className="muted">Pusto — dodaj np. laptopa powyżej 10 tys. (jednorazowo albo liniowo).</p>
         ) : (
@@ -78,12 +85,12 @@ export function Majatek(): JSX.Element {
               <tbody>
                 {odpisy.map(({ s, r }) => (
                   <tr key={s.id}>
-                    <td><b>{s.nazwa}</b><div className="muted">{s.dataNabycia}</div></td>
+                    <td><b>{s.nazwa}</b><div className="muted">{formatDataPL(s.dataNabycia)}</div></td>
                     <td className="num">{fmtMoney(s.wartosc)}</td>
                     <td>{s.metoda === 'jednorazowa' ? 'jednorazowa' : `liniowa ${s.stawkaRoczna}%`}</td>
                     <td className="num"><b>{fmtMoney(r.odpis)}</b></td>
                     <td className="num">{fmtMoney(r.wartoscNetto)}</td>
-                    <td><button className="btn ghost small" aria-label={`Usuń ${s.nazwa}`} onClick={() => { if (window.confirm(`Usunąć środek trwały ${s.nazwa}?`)) zapiszMagazyn('frank-srodki-trwale', srodki.filter((x) => x.id !== s.id)); }}>✕</button></td>
+                    <td className="actions"><button className="btn ghost small icon-only" aria-label={`Usuń ${s.nazwa}`} onClick={() => { if (window.confirm(`Usunąć środek trwały ${s.nazwa}?`)) zapiszMagazyn('frank-srodki-trwale', srodki.filter((x) => x.id !== s.id)); }}><Icon name="x" size={15} /></button></td>
                   </tr>
                 ))}
               </tbody>
@@ -91,39 +98,36 @@ export function Majatek(): JSX.Element {
           </div>
         )}
         <div className="muted" style={{ marginTop: 6 }}>
-          Suma odpisów {rok}: <b>{fmtMoney(sumaOdpisow)}</b> (KUP — ujmij w kosztach rocznego PIT){' '}
-          • rok: <input type="number" value={rok} onChange={(e) => setRok(Number(e.target.value) || rok)} style={{ maxWidth: 90 }} aria-label="Rok odpisu" />
+          Suma odpisów {rok}: <b>{fmtMoney(sumaOdpisow)}</b> (KUP — ujmij w kosztach rocznego PIT)
         </div>
-        <div className="row" style={{ marginTop: 8 }}>
-          <div><label className="muted">Nazwa</label><input value={nazwa} onChange={(e) => setNazwa(e.target.value)} placeholder="Laptop" /></div>
-          <div><label className="muted">Wartość (zł)</label><input type="number" min={0} step="any" value={wartosc} onChange={(e) => setWartosc(e.target.value)} style={{ maxWidth: 140 }} /></div>
-          <div>
-            <label className="muted">Metoda</label>
+        <div className="row" style={{ marginTop: 12, alignItems: 'flex-end' }}>
+          <Field label="Nazwa"><input value={nazwa} onChange={(e) => setNazwa(e.target.value)} placeholder="Laptop" /></Field>
+          <Field label="Wartość (zł)"><input type="number" min={0} step="any" value={wartosc} onChange={(e) => setWartosc(e.target.value)} /></Field>
+          <Field label="Metoda">
             <select value={metoda} onChange={(e) => setMetoda(e.target.value as typeof metoda)}>
               <option value="jednorazowa">Jednorazowa</option>
               <option value="liniowa">Liniowa</option>
             </select>
-          </div>
+          </Field>
           {metoda === 'liniowa' && (
-            <div><label className="muted">Stawka %/rok</label><input type="number" min={1} max={100} value={stawka} onChange={(e) => setStawka(e.target.value)} style={{ maxWidth: 90 }} /></div>
+            <Field label="Stawka %/rok"><input type="number" min={1} max={100} value={stawka} onChange={(e) => setStawka(e.target.value)} /></Field>
           )}
-          <div style={{ alignSelf: 'end' }}><button className="btn small" onClick={dodajSrodek}>Dodaj środek</button></div>
+          <button className="btn" onClick={dodajSrodek}>Dodaj środek</button>
         </div>
       </div>
 
       <div className="card">
         <h3>Limit auta (kalkulator)</h3>
         <div className="row">
-          <div>
-            <label className="muted">Napęd</label>
+          <Field label="Napęd">
             <select value={naped} onChange={(e) => setNaped(e.target.value as NapedAuta)}>
               <option value="ev">EV / wodór (cap 225k)</option>
               <option value="niskoemisyjne">&lt;50g CO₂ (cap 150k)</option>
               <option value="spalinowe">Spalinowe (cap 100k)</option>
             </select>
-          </div>
-          <div><label className="muted">Wartość (zł)</label><input type="number" min={0} step="any" value={cenaAuta} onChange={(e) => setCenaAuta(e.target.value)} style={{ maxWidth: 150 }} /></div>
-          <div><label className="muted">Rok wprowadzenia</label><input type="number" value={rokAuta} onChange={(e) => setRokAuta(e.target.value)} style={{ maxWidth: 100 }} /></div>
+          </Field>
+          <Field label="Wartość (zł)"><input type="number" min={0} step="any" value={cenaAuta} onChange={(e) => setCenaAuta(e.target.value)} /></Field>
+          <Field label="Rok wprowadzenia"><input type="number" value={rokAuta} onChange={(e) => setRokAuta(e.target.value)} /></Field>
         </div>
         {limit && (
           <div className={limit.nadwyzka > 0 ? 'warn' : 'info'} style={{ marginTop: 8 }}>
@@ -136,13 +140,13 @@ export function Majatek(): JSX.Element {
       <div className="card">
         <h3>Ewidencja przebiegu (pojazd 100% + VAT-26)</h3>
         <div className="muted">Suma: <b>{sumaKm(wpisy)} km</b> ({wpisy.length} wpisów)</div>
-        <div className="row" style={{ marginTop: 8 }}>
-          <div><label className="muted">Trasa</label><input value={trasa} onChange={(e) => setTrasa(e.target.value)} placeholder="Gdańsk–Warszawa" /></div>
-          <div><label className="muted">km</label><input type="number" min={0} step="any" value={km} onChange={(e) => setKm(e.target.value)} style={{ maxWidth: 100 }} /></div>
-          <div><label className="muted">Cel</label><input value={cel} onChange={(e) => setCel(e.target.value)} placeholder="klient" /></div>
-          <div style={{ alignSelf: 'end', display: 'flex', gap: 8 }}>
-            <button className="btn small" onClick={dodajWpis}>Dodaj wpis</button>
-            <button className="btn secondary small" disabled={wpisy.length === 0} onClick={() => pobierzPlik(`ewidencja-przebiegu-${rok}.csv`, ewidencjaCsv(wpisy), 'text/csv;charset=utf-8')}>
+        <div className="row" style={{ marginTop: 12, alignItems: 'flex-end' }}>
+          <Field label="Trasa"><input value={trasa} onChange={(e) => setTrasa(e.target.value)} placeholder="Gdańsk–Warszawa" /></Field>
+          <Field label="Kilometry"><input type="number" min={0} step="any" value={km} onChange={(e) => setKm(e.target.value)} /></Field>
+          <Field label="Cel"><input value={cel} onChange={(e) => setCel(e.target.value)} placeholder="klient" /></Field>
+          <div className="btn-group">
+            <button className="btn" onClick={dodajWpis}>Dodaj wpis</button>
+            <button className="btn secondary" disabled={wpisy.length === 0} onClick={() => pobierzPlik(`ewidencja-przebiegu-${rok}.csv`, ewidencjaCsv(wpisy), 'text/csv;charset=utf-8')}>
               Eksport CSV
             </button>
           </div>

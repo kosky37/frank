@@ -10,6 +10,7 @@ import { useTheme } from '../lib/theme.js';
 import { useRozliczenie } from '../lib/rozliczenie.js';
 import { navigate } from '../lib/router.js';
 import { fmtMoney, formatDataPL, monthLabel, todayISO } from '../lib/format.js';
+import { odmiana } from '../lib/slownie.js';
 import { dniPoTerminie, marzaProcent, vatLimitProRata } from '../lib/quickwins.js';
 import { Badge, chartPalette, Empty, Icon, Progress, type IconName } from './ui.js';
 import { terminTekst, usePilneDeklaracje } from '../lib/deklaracje.js';
@@ -109,7 +110,7 @@ export function DashboardTab(): JSX.Element {
       </div>
 
       {braki.length > 0 && (
-        <div className="info" style={{ marginBottom: 16, display: 'flex', gap: 10, alignItems: 'flex-start' }}>
+        <div className="info" style={{ marginBottom: 16, display: 'flex', gap: 10, alignItems: 'center' }}>
           <Icon name="info" size={17} />
           <div style={{ flex: 1 }}>
             <b>Dokończ konfigurację:</b> {braki.map((b) => b.tekst).join(' • ')}
@@ -149,7 +150,7 @@ export function DashboardTab(): JSX.Element {
           <div className="kpi-label">Należności od klientów</div>
           <div className="kpi-value">{fmtMoney(sumaNieoplacone)}</div>
           <div className="kpi-sub">
-            {nieoplacone.length === 0 ? 'wszystkie faktury opłacone' : `${nieoplacone.length} faktur${poTerminie.length > 0 ? ` • ${poTerminie.length} po terminie` : ''}`}
+            {nieoplacone.length === 0 ? 'wszystkie faktury opłacone' : `${nieoplacone.length} ${odmiana(nieoplacone.length, ['faktura', 'faktury', 'faktur'])}${poTerminie.length > 0 ? ` • ${poTerminie.length} po terminie` : ''}`}
           </div>
         </div>
       </div>

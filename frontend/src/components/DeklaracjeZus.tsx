@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type JSX } from 'react';
+import { useEffect, useMemo, useRef, useState, type JSX } from 'react';
 import { aggregateMonth } from '../../src-shared/tax/pit.js';
 import type { CostInvoice, SalesInvoice, TaxpayerSettings } from '../../src-shared/tax/types.js';
 import { zusKodTytulu, zusMiesieczny } from '../../src-shared/tax/zus.js';
@@ -11,7 +11,7 @@ import { useMagazyn, zapiszMagazyn } from '../lib/magazyn.js';
 import { fmtMoney, monthLabel, todayISO } from '../lib/format.js';
 import { rozliczenieRoku, type MiesiacRoku } from '../../src-shared/tax/rok.js';
 import { StawkiNieogloszone } from './StawkiNieogloszone.js';
-import { Badge } from './ui.js';
+import { Badge, Field } from './ui.js';
 
 type Korekty = Record<string, { spoleczne: number; zdrowotna: number; fp: number }>;
 const BRAK_KOREKT: Korekty = {};
@@ -31,6 +31,7 @@ export function DeklaracjeZus({
   const wysylki = useWysylki();
   const korekty = useMagazyn('frank-korekta-dra', BRAK_KOREKT);
   const [eksportMiesiac, setEksportMiesiac] = useState<string | null>(null);
+  const [otwarcie, setOtwarcie] = useState(0);
 
   const wiersze = useMemo(() => {
     // zdrowotna od dochodu z POPRZEDNIEGO miesiąca (art. 81 ust. 2) — z rozliczenia roku
@@ -98,8 +99,8 @@ export function DeklaracjeZus({
                 <tr key={w.miesiac}>
                   <td>
                     {monthLabel(w.miesiac)}
-                    {wakacje && <span className="badge blue">wakacje</span>}
-                    {w.poKorekcie && <span className="badge amber">korekta</span>}
+                    {wakacje && <>{' '}<Badge tone="blue">wakacje</Badge></>}
+                    {w.poKorekcie && <>{' '}<Badge tone="amber">korekta</Badge></>}
                   </td>
                   <td className="num">{num(w.zus.spoleczne, 'spoleczne')}</td>
                   <td className="num">{num(w.zus.zdrowotna, 'zdrowotna')}</td>
@@ -113,7 +114,7 @@ export function DeklaracjeZus({
                   <td>
                     {!wpis ? <Badge>do przygotowania</Badge> : wpis.status === 'przygotowana' ? <Badge tone="amber">plik pobrany</Badge> : <Badge tone="green">wysłana</Badge>}
                   </td>
-                  <td style={{ whiteSpace: 'nowrap' }}>
+                  <td className="actions">
                     {w.poKorekcie && (
                       <button className="btn ghost small" onClick={() => resetKorekty(w.miesiac)}>
                         Cofnij
@@ -121,7 +122,10 @@ export function DeklaracjeZus({
                     )}{' '}
                     <button
                       className="btn ghost small"
-                      onClick={() => setEksportMiesiac(w.miesiac)}
+                      onClick={() => {
+                        setEksportMiesiac(w.miesiac);
+                        setOtwarcie((n) => n + 1);
+                      }}
                     >
                       Przygotuj plik
                     </button>
@@ -135,6 +139,7 @@ export function DeklaracjeZus({
       {eksportMiesiac && (
         <KeduEksport
           miesiac={eksportMiesiac}
+          otwarcie={otwarcie}
           settings={settings}
           korekta={korekty[eksportMiesiac] ?? null}
           onZamknij={() => setEksportMiesiac(null)}
@@ -147,18 +152,18 @@ export function DeklaracjeZus({
   );
 }
 
-function PoleNum({ label, value, onChange }: { label: string; value: number; onChange: (v: number) => void }): JSX.Element {
+function PoleNum({ label, hint, value, onChange }: { label: string; hint?: string; value: number; onChange: (v: number) => void }): JSX.Element {
   return (
-    <label className="inline" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-      <span className="muted">{label}</span>
-      <input type="number" min={0} step="any" value={value} onChange={(e) => onChange(Number(e.target.value))} style={{ width: 130 }} />
-    </label>
+    <Field label={label} hint={hint}>
+      <input type="number" min={0} step="any" value={value} onChange={(e) => onChange(Number(e.target.value))} />
+    </Field>
   );
 }
 
 /** Panel eksportu KEDU dla miesiąca: propozycja z backendu → edycja → pobranie pliku. */
-function KeduEksport({ miesiac, settings, korekta, onZamknij }: {
+function KeduEksport({ miesiac, otwarcie, settings, korekta, onZamknij }: {
   miesiac: string;
+  otwarcie: number;
   settings: TaxpayerSettings;
   korekta: { spoleczne: number; zdrowotna: number; fp: number } | null;
   onZamknij: () => void;
@@ -171,6 +176,11 @@ function KeduEksport({ miesiac, settings, korekta, onZamknij }: {
   const [pesel, setPesel] = useState('');
   const [chorobowePlatne, setChorobowePlatne] = useState(false);
   const [info, setInfo] = useState('');
+  const panel = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!laduje) panel.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [laduje, otwarcie]);
 
   useEffect(() => {
     let aktywny = true;
@@ -234,18 +244,18 @@ function KeduEksport({ miesiac, settings, korekta, onZamknij }: {
   }
 
   if (laduje) return <p className="muted" style={{ marginTop: 8 }}>Liczenie propozycji DRA…</p>;
-  if (blad) return <p className="warn" style={{ marginTop: 8 }}>Brak propozycji: {blad} <button className="btn ghost small" onClick={onZamknij}>Zamknij</button></p>;
+  if (blad) return <div ref={panel} className="warn" style={{ marginTop: 12 }}>Brak propozycji: {blad} <button className="btn ghost small" onClick={onZamknij}>Zamknij</button></div>;
   if (!prop) return <></>;
   const { wakacje } = prop;
   const roczne = wakacje ? null : prop.roczne;
-  const wRca = wakacje ? 'wymagane w RCA' : 'blok II, opcjonalnie';
+  const wRca = wakacje ? 'Wymagane w RCA.' : 'Blok II, opcjonalnie.';
   const ryczalt = settings.formaOpodatkowania === 'ryczalt';
 
   return (
-    <div style={{ marginTop: 12, borderTop: '1px solid var(--border)', paddingTop: 12 }}>
+    <div className="dra-panel" ref={panel}>
       <h4>Eksport KEDU — {monthLabel(miesiac)}</h4>
       <p className="muted">{prop.uwaga}</p>
-      <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+      <div className="form-grid fill">
         <PoleNum label="Emerytalne" value={prop.emerytalne} onChange={(v) => set('emerytalne', v)} />
         <PoleNum label="Rentowe" value={prop.rentowe} onChange={(v) => set('rentowe', v)} />
         <PoleNum label="Chorobowe" value={prop.chorobowe} onChange={(v) => set('chorobowe', v)} />
@@ -256,61 +266,57 @@ function KeduEksport({ miesiac, settings, korekta, onZamknij }: {
       {wakacje && (
         <>
           {prop.chorobowe > 0 && (
-            <label className="inline" style={{ marginTop: 8 }}>
+            <label className="inline">
               <input type="checkbox" checked={chorobowePlatne} onChange={(e) => setChorobowePlatne(e.target.checked)} />
               {' '}Zwolnienie nie obejmuje chorobowego (brak ubezpieczenia chorobowego w miesiącu przed złożeniem wniosku)
             </label>
           )}
-          <p style={{ marginTop: 8 }}>
+          <p>
             Do zapłaty: <b>{fmtMoney(round2(prop.zdrowotna + (chorobowePlatne ? prop.chorobowe : 0)))}</b>
             <span className="muted"> · z budżetu: {fmtMoney(round2(prop.emerytalne + prop.rentowe + prop.wypadkowe + (chorobowePlatne ? 0 : prop.chorobowe)))}</span>
           </p>
         </>
       )}
-      <div className="row" style={{ flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+      <div className="form-grid fill">
         <PoleNum label="Podstawa em./rent." value={prop.podstawaEmerytalnaRentowa} onChange={(v) => set('podstawaEmerytalnaRentowa', v)} />
         <PoleNum label="Podstawa chorob." value={prop.podstawaChorobowa} onChange={(v) => set('podstawaChorobowa', v)} />
         <PoleNum label="Podstawa wypadk." value={prop.podstawaWypadkowa} onChange={(v) => set('podstawaWypadkowa', v)} />
         <PoleNum label="Podstawa zdrowotna" value={prop.podstawaZdrowotna} onChange={(v) => set('podstawaZdrowotna', v)} />
         <PoleNum label="Stopa wypadkowa %" value={prop.stopaWypadkowa} onChange={(v) => set('stopaWypadkowa', v)} />
       </div>
-      <div className="row" style={{ flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
-        <label className="inline" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-          <span className="muted">Kod tytułu (domyślnie {settings.zusKodTytulu ?? zusKodTytulu(settings.zusSchemat)})</span>
-          <input value={prop.kodTytulu} onChange={(e) => set('kodTytulu', e.target.value)} style={{ width: 130 }} />
-        </label>
-        <label className="inline" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-          <span className="muted">Imię ({wRca})</span>
-          <input value={imie} onChange={(e) => setImie(e.target.value)} style={{ width: 150 }} />
-        </label>
-        <label className="inline" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-          <span className="muted">Nazwisko ({wRca})</span>
-          <input value={nazwisko} onChange={(e) => setNazwisko(e.target.value)} style={{ width: 150 }} />
-        </label>
-        <label className="inline" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-          <span className="muted">PESEL ({wakacje ? 'wymagany w RCA' : 'opcjonalnie'}; zapisze się w kopii pliku w Deklaracjach)</span>
-          <input value={pesel} onChange={(e) => setPesel(e.target.value)} inputMode="numeric" autoComplete="off" style={{ width: 150 }} />
-        </label>
+      <div className="form-grid fill">
+        <Field label="Kod tytułu" hint={`Domyślnie ${settings.zusKodTytulu ?? zusKodTytulu(settings.zusSchemat)}.`}>
+          <input value={prop.kodTytulu} onChange={(e) => set('kodTytulu', e.target.value)} />
+        </Field>
+        <Field label="Imię" hint={wRca}>
+          <input value={imie} onChange={(e) => setImie(e.target.value)} />
+        </Field>
+        <Field label="Nazwisko" hint={wRca}>
+          <input value={nazwisko} onChange={(e) => setNazwisko(e.target.value)} />
+        </Field>
+        <Field label="PESEL" hint={`${wakacje ? 'Wymagany w RCA' : 'Opcjonalnie'}. Zapisze się w kopii pliku w Deklaracjach.`}>
+          <input value={pesel} onChange={(e) => setPesel(e.target.value)} inputMode="numeric" autoComplete="off" />
+        </Field>
         <PoleNum label="Dochód poprz. mies." value={prop.dochodPoprzedniMiesiac} onChange={(v) => set('dochodPoprzedniMiesiac', v)} />
-        <PoleNum label="Przychód od stycznia po składkach" value={prop.przychodYtd} onChange={(v) => set('przychodYtd', v)} />
+        <PoleNum label="Przychód od stycznia" hint="Po odjęciu składek." value={prop.przychodYtd} onChange={(v) => set('przychodYtd', v)} />
       </div>
       {roczne && (
-        <div className="row" style={{ flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+        <div className="form-grid fill">
           <PoleNum label={`${ryczalt ? 'Przychód' : 'Dochód'} za ${roczne.rok} po składkach`} value={roczne.kwota} onChange={(v) => set('roczne', { ...roczne, kwota: v })} />
           <PoleNum label="Roczna podstawa" value={roczne.podstawa} onChange={(v) => set('roczne', { ...roczne, podstawa: v })} />
           <PoleNum label="Roczna składka" value={roczne.skladka} onChange={(v) => set('roczne', { ...roczne, skladka: v })} />
           <PoleNum label="Suma składek z DRA" value={roczne.sumaNaleznych} onChange={(v) => set('roczne', { ...roczne, sumaNaleznych: v })} />
-          <span className="muted">
+          <span className="muted span-row">
             {roczne.skladka >= roczne.sumaNaleznych ? 'Dopłata' : 'Do zwrotu'}: <b>{fmtMoney(Math.abs(round2(roczne.skladka - roczne.sumaNaleznych)))}</b>
           </span>
         </div>
       )}
-      <div className="row" style={{ marginTop: 10 }}>
+      <div className="btn-group">
         <button className="btn" onClick={() => void pobierz()}>Pobierz KEDU</button>
         <button className="btn ghost" onClick={onZamknij}>Zamknij</button>
       </div>
-      {info && <p className="muted" style={{ marginTop: 8 }}>{info}</p>}
-      <ol className="muted" style={{ paddingLeft: 18, marginTop: 8 }}>
+      {info && <p className="muted">{info}</p>}
+      <ol className="muted" style={{ paddingLeft: 18 }}>
         <li>Płatnik: Dokumenty wprowadzone → Narzędzia → Importuj dokumenty → wskaż plik.</li>
         <li>ePłatnik (do 100 ubezpieczonych): Dokumenty ubezpieczeniowe → Import KEDU.</li>
         <li>Sprawdź kwoty, podpisz Profilem Zaufanym (bezpłatnie) i wyślij do 20. dnia miesiąca.</li>

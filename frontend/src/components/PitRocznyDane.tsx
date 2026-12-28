@@ -50,7 +50,7 @@ export function SkladkiIWplaty({ dane, zmien, ksiega, ryczalt }: {
   dane: DanePitRoczne; zmien: Zmien; ksiega: Pick<WejsciePit28, 'rok' | 'spoleczne' | 'zdrowotna' | 'wplacone'>; ryczalt: boolean;
 }): JSX.Element {
   return (
-    <div className="form-grid-3">
+    <div className="form-grid fill">
       <Kwota
         label="Składki społeczne zapłacone w roku" pole="spoleczne" dane={dane} zmien={zmien} z={ksiega.spoleczne}
         hint={`Frank policzył ${fmtMoney(ksiega.spoleczne)}: przelewy ze stycznia–grudnia ${ksiega.rok}.`}
@@ -81,7 +81,7 @@ export function DaneDodatkowe({ dane, zmien }: { dane: DanePitRoczne; zmien: Zmi
   return (
     <div className="stack">
       <Sekcja tytul="Adres zamieszkania (wymagany)" id="pit-adres" wypelnione={!!dane.adres}>
-        <div className="form-grid-3">
+        <div className="form-grid fill">
           {poleAdresu('wojewodztwo', 'Województwo')}
           {poleAdresu('powiat', 'Powiat')}
           {poleAdresu('gmina', 'Gmina')}
@@ -95,12 +95,12 @@ export function DaneDodatkowe({ dane, zmien }: { dane: DanePitRoczne; zmien: Zmi
 
       <Sekcja tytul="Inne przychody" wypelnione={!!(dane.najem85 || dane.najem125 || dane.produkty || dane.zwolnienieRodzaj)}>
         <div className="stack">
-          <div className="form-grid-3">
+          <div className="form-grid fill">
             <Kwota label="Najem prywatny, stawka 8,5%" pole="najem85" {...p} hint="Przychód do 100 000 zł w roku." />
             <Kwota label="Najem prywatny, stawka 12,5%" pole="najem125" {...p} hint="Nadwyżka ponad 100 000 zł." />
             <Kwota label="Sprzedaż przetworzonych produktów (2%)" pole="produkty" {...p} hint="Produkty roślinne i zwierzęce z własnej uprawy lub hodowli." />
           </div>
-          <div className="form-grid-3">
+          <div className="form-grid fill">
             <Field label="Zwolnienie z podatku">
               <select
                 value={dane.zwolnienieRodzaj ?? ''}
@@ -126,7 +126,7 @@ export function DaneDodatkowe({ dane, zmien }: { dane: DanePitRoczne; zmien: Zmi
         tytul="Ulgi i odliczenia"
         wypelnione={!!(dane.ikze || dane.termo || dane.rehabilitacja || dane.internet || dane.zwiazki || dane.zabytki || dane.zwrotSwiadczen || dane.inneKwota || dane.strata || dane.terminal)}
       >
-        <div className="form-grid-3">
+        <div className="form-grid fill">
           <Kwota label="Wpłaty na IKZE" pole="ikze" {...p} hint="Limit przedsiębiorcy: 16 956 zł." />
           <Kwota label="Termomodernizacja" pole="termo" {...p} hint="Limit 53 000 zł na wszystkie lata." />
           <Kwota label="Ulga rehabilitacyjna" pole="rehabilitacja" {...p} />
@@ -172,7 +172,7 @@ export function DaneDodatkowe({ dane, zmien }: { dane: DanePitRoczne; zmien: Zmi
       </Sekcja>
 
       <Sekcja tytul="Złe długi i doliczenia" wypelnione={!!(dane.zwiekszenia || dane.zmniejszenia || dane.doliczenia || dane.zawieszenie || dane.zbycie)}>
-        <div className="form-grid-3">
+        <div className="form-grid fill">
           <Kwota label="Złe długi: zmniejszenie przychodu" pole="zmniejszenia" {...p} hint="Klient nie zapłacił w 90 dni od terminu." />
           <Kwota label="Złe długi: zwiększenie przychodu" pole="zwiekszenia" {...p} hint="Klient zapłacił po odliczeniu albo to Ty nie płacisz ponad 90 dni." />
           <Kwota label="Doliczenia do podatku" pole="doliczenia" {...p} hint="Na przykład zwrot ulgi odliczonej wcześniej od podatku." />
@@ -183,7 +183,7 @@ export function DaneDodatkowe({ dane, zmien }: { dane: DanePitRoczne; zmien: Zmi
 
       <Sekcja tytul="1,5% podatku, kontakt, rachunek do zwrotu" wypelnione={!!(dane.oppKrs || dane.telefon || dane.email || dane.iban || dane.kdr)}>
         <div className="stack">
-          <div className="form-grid-3">
+          <div className="form-grid fill">
             <Field label="1,5%: numer KRS organizacji"><input value={dane.oppKrs ?? ''} onChange={(e) => zmien({ oppKrs: e.target.value })} /></Field>
             <Field label="1,5%: cel szczegółowy" hint="Opcjonalnie."><input value={dane.oppCel ?? ''} onChange={(e) => zmien({ oppCel: e.target.value })} /></Field>
             <Field label="Rachunek do zwrotu nadpłaty" hint="Puste: urząd użyje rachunku, który już zna."><input value={dane.iban ?? ''} onChange={(e) => zmien({ iban: e.target.value })} /></Field>

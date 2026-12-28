@@ -3,6 +3,7 @@ import { useMemo, useState, type JSX } from 'react';
 import type { SalesInvoice } from '../../src-shared/tax/types.js';
 import { api, type ViesWynik } from '../lib/api.js';
 import { fmtMoney } from '../lib/format.js';
+import { Field } from './ui.js';
 
 export function UeVies({ sales }: { sales: SalesInvoice[] }): JSX.Element {
   const [kraj, setKraj] = useState('DE');
@@ -42,20 +43,16 @@ export function UeVies({ sales }: { sales: SalesInvoice[] }): JSX.Element {
         YTD: <b>oo</b> {fmtMoney(ue.oo)} (WDT/eksport — sprawdź kontrahenta w VIES + VAT-UE) •{' '}
         <b>np</b> {fmtMoney(ue.np)} (nie podlega / odwrotne obciążenie krajowe)
       </div>
-      <div className="row" style={{ marginTop: 8 }}>
-        <div>
-          <label className="muted" htmlFor="vies-kraj">Kraj UE</label>
-          <input id="vies-kraj" value={kraj} onChange={(e) => setKraj(e.target.value.toUpperCase())} maxLength={2} style={{ maxWidth: 70 }} placeholder="DE" />
-        </div>
-        <div>
-          <label className="muted" htmlFor="vies-nip">VAT UE kontrahenta</label>
-          <input id="vies-nip" value={nip} onChange={(e) => setNip(e.target.value)} placeholder="123456789" style={{ maxWidth: 200 }} />
-        </div>
-        <div style={{ alignSelf: 'end' }}>
-          <button className="btn secondary small" disabled={laduje || !nip.trim()} onClick={sprawdz}>
-            {laduje ? 'Sprawdzam…' : 'Sprawdź VIES'}
-          </button>
-        </div>
+      <div style={{ display: 'grid', gridTemplateColumns: '80px minmax(0, 220px) auto', justifyContent: 'start', alignItems: 'end', gap: 12, marginTop: 12 }}>
+        <Field label="Kraj UE">
+          <input value={kraj} onChange={(e) => setKraj(e.target.value.toUpperCase())} maxLength={2} placeholder="DE" />
+        </Field>
+        <Field label="VAT UE kontrahenta">
+          <input value={nip} onChange={(e) => setNip(e.target.value)} placeholder="123456789" />
+        </Field>
+        <button className="btn secondary" disabled={laduje || !nip.trim()} onClick={sprawdz}>
+          {laduje ? 'Sprawdzam…' : 'Sprawdź VIES'}
+        </button>
       </div>
       {wynik && (
         <div className={wynik.aktywny ? 'info' : 'warn'} style={{ marginTop: 8 }}>

@@ -7,6 +7,14 @@ export function fmtMoney(n: number): string {
   return pln.format(n);
 }
 
+const dziesietne = new Intl.NumberFormat('pl-PL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+export function fmtWaluta(n: number, waluta?: string): string {
+  if (!waluta || waluta === 'PLN') return fmtMoney(n);
+  if (typeof n !== 'number' || !Number.isFinite(n)) return '—';
+  return `${dziesietne.format(n)}\u00a0${waluta}`;
+}
+
 export function formatDataPL(iso: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
   if (!m) return iso;

@@ -364,7 +364,7 @@ function ZusUstawienia(): JSX.Element {
         <div className="card">
           <h3>Stawki na rok</h3>
           <div className="stack">
-            <div className="form-grid-2" style={{ alignItems: 'end' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(90px, 1fr) auto', gap: 12, alignItems: 'end' }}>
               <Field label="Rok">
                 <select value={rokStawek} onChange={(e) => setRokStawek(Number(e.target.value))}>
                   {LATA_STAWEK.map((r) => <option key={r} value={r}>{r}</option>)}

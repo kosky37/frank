@@ -362,7 +362,7 @@ function KosztyLista(): JSX.Element {
                                 <h4>Odliczenia</h4>
                                 <div className="muted">
                                   VAT: {vatLabel(c.stawkaVat)}
-                                  {c.vatNaliczonyDowolny !== undefined && ` (z dokumentu ${fmtMoney(c.vatNaliczonyDowolny)})`}
+                                  {c.vatNaliczonyDowolny != null && ` (z dokumentu ${fmtMoney(c.vatNaliczonyDowolny)})`}
                                 </div>
                                 {c.pojazdowy && (
                                   <div className="muted">
@@ -500,7 +500,7 @@ function CostModal({
   const [tryb, setTryb] = useState<'netto' | 'brutto'>('netto');
   const [kwota, setKwota] = useState(p?.netto !== undefined ? String(p.netto) : '');
   const [stawka, setStawka] = useState<string>(p?.stawkaVat !== undefined ? String(p.stawkaVat) : '0.23');
-  const [vatOverride, setVatOverride] = useState(p?.vatNaliczonyDowolny !== undefined ? String(p.vatNaliczonyDowolny) : '');
+  const [vatOverride, setVatOverride] = useState(p?.vatNaliczonyDowolny != null ? String(p.vatNaliczonyDowolny) : '');
   const [opis, setOpis] = useState(p?.opis ?? '');
   const [art23, setArt23] = useState(p?.nieodliczalnyArt23 ?? false);
 
